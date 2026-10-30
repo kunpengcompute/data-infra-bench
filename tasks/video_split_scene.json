@@ -1,0 +1,37 @@
+{
+  "task_id": "video_split_scene@v0",
+  "description": "视频分镜（等价 96）。基于场景检测将视频切分为多个镜头。",
+  "input": {
+    "kind": "file_manifest",
+    "field": "file_path",
+    "rows": 100,
+    "samples": [
+      "/tmp/bench_videos/sample_001.mp4",
+      "/tmp/bench_videos/sample_002.mp4"
+    ],
+    "notes": "将 samples 替换为实际视频文件路径"
+  },
+  "pipeline": [
+    {
+      "dj_ops": "video_split_by_scene_mapper",
+      "las_name": "视频分镜",
+      "category": "mapper",
+      "similarity": 96,
+      "barrier": "none",
+      "resource_shape": ["cpu", "io"],
+      "params": {
+        "threshold": 0.3
+      }
+    }
+  ],
+  "engine_overrides": {
+    "materialize_policy": "end",
+    "use_ray": true,
+    "ray_num_cpus": 16,
+    "dj_np": 16,
+    "timing_tier": "p0"
+  },
+  "expected": {
+    "output_rows_eq_input_rows": true
+  }
+}

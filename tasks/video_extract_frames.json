@@ -1,0 +1,38 @@
+{
+  "task_id": "video_extract_frames@v0",
+  "description": "视频关键帧抽取（等价 96）。抽取所有关键帧或均匀采样。",
+  "input": {
+    "kind": "lance",
+    "modality": "video",
+    "field": "file_path",
+    "path": "fixtures/canonical/msrvtt_video.lance",
+    "jsonl_mirror": "fixtures/canonical/msrvtt_video.mirror.jsonl",
+    "mirror_meta": "fixtures/canonical/msrvtt_video.mirror.meta.json",
+    "rows": 20,
+    "notes": "canonical msrvtt 真视频（与 video_clip_etl_canonical 同源）；单一 extract 算子=终端，用于隔离验证 native read_video_frames 抽帧退场"
+  },
+  "pipeline": [
+    {
+      "dj_ops": "video_extract_frames_mapper",
+      "las_name": "视频关键帧抽取",
+      "category": "mapper",
+      "similarity": 96,
+      "barrier": "none",
+      "resource_shape": ["cpu", "io"],
+      "params": {
+        "frame_sampling_method": "all_keyframes",
+        "frame_num": 3
+      }
+    }
+  ],
+  "engine_overrides": {
+    "materialize_policy": "end",
+    "use_ray": true,
+    "ray_num_cpus": 16,
+    "dj_np": 16,
+    "timing_tier": "p0"
+  },
+  "expected": {
+    "output_rows_eq_input_rows": true
+  }
+}

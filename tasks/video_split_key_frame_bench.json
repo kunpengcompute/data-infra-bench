@@ -1,0 +1,36 @@
+{
+  "task_id": "video_split_key_frame_bench@v0",
+  "description": "视频关键帧切分媒体公平对照（Daft stand-in vs DJ native）。file_manifest 含 file_path(Daft) 与 videos(DJ) 双字段，先用 scripts/data/build_media_fixture.py 生成 fixtures/media/videos + video_manifest.jsonl。可同时跑 daft_ray 与 datajuicer_native。",
+  "input": {
+    "kind": "file_manifest",
+    "field": "file_path",
+    "manifest_path": "fixtures/media/video_manifest.jsonl",
+    "rows": 20
+  },
+  "pipeline": [
+    {
+      "dj_ops": "video_split_by_key_frame_mapper",
+      "category": "mapper",
+      "resource_shape": ["cpu", "io"],
+      "params": {
+        "keep_original_sample": false,
+        "save_dir": "/tmp/volc_bench_video_keyframes",
+        "video_backend": "av",
+        "output_format": "path",
+        "legacy_split_by_text_token": false
+      }
+    }
+  ],
+  "engine_overrides": {
+    "materialize_policy": "end",
+    "use_ray": true,
+    "ray_num_cpus": 16,
+    "dj_np": 16,
+    "timing_tier": "p0",
+    "concurrency_limits": { "io": 8 }
+  },
+  "expected": {
+    "output_rows_eq_input_rows": true,
+    "notes": "DJ native 走官方 video_split_by_key_frame_mapper，keep_original_sample=false 保持样本行数口径；Daft 走 ffmpeg segment stand-in。"
+  }
+}

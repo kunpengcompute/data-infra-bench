@@ -1,0 +1,35 @@
+{
+  "task_id": "audio_asr_prep_canonical@v0",
+  "description": "AUD-1 canonical Lance input variant. Daft reads canonical media Lance; DataJuicer reads the JSONL mirror exported from the same Lance rows. Original audio_asr_prep remains file_manifest smoke/debug.",
+  "input": {
+    "kind": "lance",
+    "modality": "audio",
+    "field": "file_path",
+    "path": "fixtures/canonical/librispeech_audio.lance",
+    "jsonl_mirror": "fixtures/canonical/librispeech_audio.mirror.jsonl",
+    "mirror_meta": "fixtures/canonical/librispeech_audio.mirror.meta.json",
+    "rows": 50
+  },
+  "pipeline": [
+    { "dj_ops": "audio_ffmpeg_wrapped_mapper", "category": "mapper", "params": { "filter_name": "aformat", "filter_kwargs": { "sample_rates": 16000, "channel_layouts": "mono" } } },
+    { "dj_ops": "audio_duration_filter", "category": "filter", "params": { "min_duration": 0.5, "max_duration": 30.0 } },
+    { "dj_ops": "audio_nmf_snr_filter", "category": "filter", "params": { "min_snr": -100.0 } },
+    { "dj_ops": "audio_ffmpeg_wrapped_mapper", "category": "mapper", "params": { "filter_name": "silenceremove", "filter_kwargs": { "start_periods": 1, "start_duration": 0.1, "start_threshold": "-50dB" } } },
+    { "dj_ops": "audio_ffmpeg_wrapped_mapper", "category": "mapper", "params": { "filter_name": "atrim", "filter_kwargs": { "end": 10.0 } } },
+    { "dj_ops": "audio_duration_filter", "category": "filter", "params": { "min_duration": 0.5, "max_duration": 10.5 } }
+  ],
+  "engine_overrides": {
+    "materialize_policy": "end",
+    "use_ray": true,
+    "ray_num_cpus": 16,
+    "dj_np": 16,
+    "timing_tier": "p0",
+    "into_partitions": 16,
+    "fanout_partitions": 16,
+    "concurrency_limits": { "io": 8 }
+  },
+  "expected": {
+    "output_rows_lte_input_rows": true,
+    "notes": "T1 canonical Lance smoke for audio. Must keep audio_asr_prep file_manifest variant runnable."
+  }
+}

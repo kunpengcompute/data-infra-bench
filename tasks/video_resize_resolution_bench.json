@@ -1,0 +1,36 @@
+{
+  "task_id": "video_resize_resolution_bench@v0",
+  "description": "视频分辨率调整 媒体公平对照（Daft stand-in vs DJ native）。file_manifest 含 file_path(Daft) 与 videos(DJ) 双字段，先用 scripts/data/build_media_fixture.py 生成 fixtures/media/videos + video_manifest.jsonl。可同时跑 daft_ray 与 datajuicer_native。",
+  "input": {
+    "kind": "file_manifest",
+    "field": "file_path",
+    "manifest_path": "fixtures/media/video_manifest.jsonl",
+    "rows": 20
+  },
+  "pipeline": [
+    {
+      "dj_ops": "video_resize_resolution_mapper",
+      "category": "mapper",
+      "resource_shape": ["cpu", "io"],
+      "params": {
+        "min_width": 1,
+        "max_width": 320,
+        "min_height": 1,
+        "max_height": 240,
+        "force_original_aspect_ratio": "decrease"
+      }
+    }
+  ],
+  "engine_overrides": {
+    "materialize_policy": "end",
+    "use_ray": true,
+    "ray_num_cpus": 16,
+    "dj_np": 16,
+    "timing_tier": "p0",
+    "concurrency_limits": { "io": 8 }
+  },
+  "expected": {
+    "output_rows_eq_input_rows": true,
+    "notes": "DJ native 走官方 video_resize_resolution_mapper（video_key=videos）；Daft 走 ffmpeg subprocess stand-in。两侧均真实调 ffmpeg，负载可比性较文本更高。"
+  }
+}

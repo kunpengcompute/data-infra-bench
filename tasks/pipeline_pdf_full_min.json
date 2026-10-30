@@ -1,0 +1,29 @@
+{
+  "task_id": "pipeline_pdf_full_min@v0",
+  "description": "PDF full/min smoke: fake PDF parse/OCR/table + chunk + real MiniLM-384 BGE embedding -> fixed_size_list[384] Lance sink.",
+  "input": {
+    "kind": "file_manifest",
+    "field": "file_path",
+    "manifest_path": "fixtures/media/pdf_manifest.jsonl",
+    "rows": 1
+  },
+  "pipeline": [
+    { "dj_ops": "pdf_parse_mapper", "category": "mapper" },
+    { "dj_ops": "pdf_ocr_mapper", "category": "mapper" },
+    { "dj_ops": "pdf_table_extract_mapper", "category": "mapper" },
+    { "dj_ops": "text_chunk_mapper", "category": "mapper", "params": { "chunk_size": 256 } },
+    { "dj_ops": "bge_vectorize_mapper", "category": "mapper", "params": { "dim": 384, "model_name": "all-MiniLM-L6-v2", "emit_vector": true } },
+    { "dj_ops": "write_lance", "category": "sink", "params": { "output_uri": "fixtures/pdf_full_min_out.lance", "mode": "overwrite", "vector_dim": 384, "field": "embedding" } }
+  ],
+  "engine_overrides": {
+    "materialize_policy": "end",
+    "use_ray": true,
+    "ray_num_cpus": 4,
+    "dj_np": 4,
+    "timing_tier": "p0"
+  },
+  "expected": {
+    "output_rows_eq_input_rows": true,
+    "notes": "本 pipeline 步为逻辑声明（parse/OCR/table/chunk/BGE-384）。深度 Golden 合同（设计 8082981，configs/golden_acceptance.json，T0+T1）产物由 scripts/pipelines/run_two_layer_pdf.py 执行：media_objects/pdf_pages/pdf_blocks/pdf_chunks（embedding[384]）/pdf_failures 五表 + text_source/ocr_status 来源优先级 + 失败路由。golden full 走 --result-json（非 run_perf_suite 单列产物）。T2 pdf_tables 后置。"
+  }
+}

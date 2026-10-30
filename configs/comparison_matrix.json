@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "description": "Declarative benchmark comparison matrix. A scenario names its participants and the facts that must be equal before a ratio is emitted. Add task comparison.family/variant metadata when two chains use different task files.",
+  "templates": {
+    "daft_native_vs_optimized": {
+      "description": "Same Daft workload, same architecture and frozen input; compare native baseline against an optimized variant.",
+      "required_lock_profile": "engine_best",
+      "match_on": ["family", "arch", "input_identity", "code_version"],
+      "semantic_contract": "same_expected_output"
+    },
+    "dual_engine": {
+      "description": "Daft and Data-Juicer on the same workload, architecture and frozen input.",
+      "required_lock_profile": "fair_e2e",
+      "match_on": ["family", "arch", "input_identity", "code_version"],
+      "semantic_contract": "per_member_golden"
+    },
+    "cross_arch": {
+      "description": "The same engine and chain on ARM and x86 with the identical frozen input and code revision.",
+      "required_lock_profile": "arch_fair",
+      "match_on": ["family", "engine", "variant", "input_identity", "code_version"],
+      "semantic_contract": "same_expected_output"
+    }
+  },
+  "scenarios": {
+    "text_neardup_minhash_lsh_dual_engine": {
+      "template": "dual_engine",
+      "members": [
+        {"name": "daft_native", "selector": {"task": "pipeline_text_fineweb_minhash_lsh", "engine": "daft_ray"}},
+        {"name": "datajuicer_native", "selector": {"task": "pipeline_text_fineweb_minhash_lsh", "engine": "datajuicer_native"}}
+      ],
+      "semantic_contract": "per_member_expected_ids",
+      "note": "The fixture is deliberately far from the LSH threshold. Compare timing only after each member's frozen expected-ID golden manifest passes."
+    }
+  }
+}

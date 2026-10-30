@@ -1,0 +1,146 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Multimodal data-engineering benchmark perf result",
+  "type": "object",
+  "required": [
+    "run_id",
+    "timestamp_utc",
+    "task_id",
+    "engine_id",
+    "status",
+    "metrics"
+  ],
+  "properties": {
+    "run_id": { "type": "string", "description": "Unique run identifier (uuid recommended)." },
+    "timestamp_utc": { "type": "string", "description": "UTC timestamp, ISO-8601." },
+    "task_id": { "type": "string" },
+    "engine_id": { "type": "string", "enum": ["daft_ray", "datajuicer_native", "unknown"] },
+    "status": { "type": "string", "enum": ["ok", "failed", "skipped"] },
+    "error": { "type": ["string", "null"] },
+    "code_version": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "repo": { "type": "string" },
+        "git_sha": { "type": ["string", "null"] },
+        "notes": { "type": ["string", "null"] }
+      }
+    },
+    "cluster_profile": {
+      "type": "object",
+      "description": "Optional cluster metadata (CPU pool, XPU pool, ray address, etc).",
+      "additionalProperties": true
+    },
+    "task_spec": {
+      "type": "object",
+      "description": "Copy of the resolved task definition used for this run.",
+      "additionalProperties": true
+    },
+    "metrics": {
+      "type": "object",
+      "required": ["elapsed_s", "input_rows", "output_rows"],
+      "additionalProperties": true,
+      "properties": {
+        "elapsed_s": { "type": "number", "minimum": 0 },
+        "input_rows": { "type": "integer", "minimum": 0 },
+        "output_rows": { "type": "integer", "minimum": 0 },
+        "input_bytes": { "type": ["integer", "null"], "minimum": 0 },
+        "output_bytes": { "type": ["integer", "null"], "minimum": 0 },
+        "stage_elapsed_s": {
+          "type": "array",
+          "items": { "type": "number", "minimum": 0 }
+        },
+        "impl": { "type": ["string", "null"], "description": "stand-in | native" },
+        "runner_backend": {
+          "type": ["string", "null"],
+          "description": "daft_ray | daft_native | datajuicer_default"
+        },
+        "dataset_uri": { "type": ["string", "null"] },
+        "pipeline_ops": { "type": "array", "items": { "type": "string" } },
+        "operator_timings": {
+          "type": "array",
+          "description": "Per-operator elapsed time (incremental).",
+          "items": {
+            "type": "object",
+            "additionalProperties": true,
+            "properties": {
+              "dj_ops": { "type": "string" },
+              "category": { "type": "string" },
+              "order": { "type": "integer", "minimum": 0 },
+              "elapsed_s": { "type": "number", "minimum": 0 },
+              "cumulative_s": { "type": "number", "minimum": 0 },
+              "materialize_wall_s": { "type": "number", "minimum": 0 },
+              "source": { "type": "string" },
+              "timing_method": { "type": "string" },
+              "layer_timings": {
+                "type": "object",
+                "additionalProperties": true,
+                "properties": {
+                  "ray_s": { "type": ["number", "null"], "minimum": 0 },
+                  "lance_s": { "type": ["number", "null"], "minimum": 0 },
+                  "daft_s": { "type": ["number", "null"], "minimum": 0 },
+                  "executor_s": { "type": ["number", "null"], "minimum": 0 },
+                  "unattributed_s": { "type": "number", "minimum": 0 }
+                }
+              }
+            }
+          }
+        },
+        "timing_profile": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "P1+ probe configuration snapshot."
+        },
+        "timing_breakdown": {
+          "type": "object",
+          "description": "Partitioned wall time: buckets sum ≈ total_s; operator_chain sums to operator_chain_s.",
+          "additionalProperties": true,
+          "properties": {
+            "engine": { "type": "string" },
+            "total_s": { "type": "number", "minimum": 0 },
+            "buckets": { "type": "object", "additionalProperties": true },
+            "operator_chain": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "dj_ops": { "type": "string" },
+                  "order": { "type": "integer" },
+                  "elapsed_s": { "type": "number", "minimum": 0 }
+                }
+              }
+            },
+            "check": { "type": "object", "additionalProperties": true }
+          }
+        },
+        "api_timings": {
+          "type": "object",
+          "description": "Ray / Lance / Daft / Data-Juicer API-level timings.",
+          "additionalProperties": true
+        }
+      }
+    },
+    "resources": {
+      "type": "object",
+      "description": "Optional resource utilization snapshot, ideally from external monitoring.",
+      "additionalProperties": true,
+      "properties": {
+        "cpu_util_avg": { "type": ["number", "null"], "minimum": 0 },
+        "cpu_util_peak": { "type": ["number", "null"], "minimum": 0 },
+        "mem_rss_peak_gb": { "type": ["number", "null"], "minimum": 0 },
+        "xpu_util_avg": { "type": ["number", "null"], "minimum": 0 },
+        "xpu_util_peak": { "type": ["number", "null"], "minimum": 0 },
+        "xpu_mem_peak_gb": { "type": ["number", "null"], "minimum": 0 },
+        "net_rx_bytes": { "type": ["integer", "null"], "minimum": 0 },
+        "net_tx_bytes": { "type": ["integer", "null"], "minimum": 0 }
+      }
+    },
+    "artifacts": {
+      "type": "object",
+      "description": "Optional output artifacts (paths/urls).",
+      "additionalProperties": true
+    }
+  },
+  "additionalProperties": true
+}
+

@@ -1,0 +1,48 @@
+{
+  "name": "scale",
+  "description": "Representative-scale fair benchmark profile. Same hard locks as fair_e2e, but marks the run as the only tier eligible for performance-representative claims once per-pipeline scale thresholds are met.",
+  "data_scale": {
+    "tier": "scale",
+    "representative": true,
+    "purpose": "performance_representative",
+    "threshold_policy": "per_pipeline"
+  },
+  "not_for_fair_e2e_total": false,
+  "expected_threads_per_proc": 1,
+  "required_thread_env": [
+    "OMP_NUM_THREADS",
+    "OPENBLAS_NUM_THREADS",
+    "MKL_NUM_THREADS",
+    "NUMEXPR_NUM_THREADS",
+    "VECLIB_MAXIMUM_THREADS"
+  ],
+  "optional_thread_env": [
+    "RAYON_NUM_THREADS"
+  ],
+  "required_cluster_profile": {
+    "materialize_policy": "end",
+    "timing_tier": "p0"
+  },
+  "require_ray_dj_cpu_budget_equal": true,
+  "forbidden_modes": [
+    "profile",
+    "perfrecord"
+  ],
+  "min_ulimit_nofile": 65536,
+  "governor": {
+    "required": "performance",
+    "level": "fail"
+  },
+  "swap": {
+    "require_zero": false,
+    "level": "warn"
+  },
+  "numa": {
+    "require_policy_declared": true,
+    "level": "warn"
+  },
+  "ray_lifecycle_required": true,
+  "cache_mode_required": true,
+  "require_output_rows_positive": true,
+  "allow_suspicious_ipc": false
+}

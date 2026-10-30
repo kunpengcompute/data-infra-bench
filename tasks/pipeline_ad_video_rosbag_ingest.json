@@ -1,0 +1,65 @@
+{
+ "task_id": "pipeline_ad_video_rosbag_ingest@v1",
+ "description": "自动驾驶视频入湖（A–E 阶段）：录制 rosbag（foxglove_msgs/CompressedVideo，format=h265，一条消息一帧）→ 按相机 topic 解出 H.265 帧 → 重组每路相机 Annex-B 码流 stream.bin 并建帧级 offset/GOP 索引 → 关联 nuScenes sample_token、帧级/流级质检 → 写 Lance（ad_video_frames 帧索引、ad_video_streams 可搬运 catalog（相对 stream_key + sha + 字节数，不写机器路径和 blob 列）、ad_video_failures）。产出是 dataloader 任务 pipeline_ad_video_gop_dataloader 的冻结输入（Lance 版本 + 表内容 + 每个 stream.bin 的 sha），整个输出目录可拷到别的机器复用。nuscenes 档输入 = scripts/data/build_nusc_h265_rosbag.py 用 nuScenes 真实相机帧重编码打包的 bag（5 帧封闭 GOP，计时窗口外只生成一次）。pipeline 步为逻辑声明；真实产物由 scripts/pipelines/run_ad_video_ingest.py 执行。",
+ "input": {
+  "kind": "rosbag",
+  "path": "fixtures/ad_video",
+  "notes": "<bag_root>/<tier>/bags/*.bag + bag_manifest.json；分档与编码参数 = configs/ad_video_tiers.json（s0/s10/s100/all），bag rollup 冻结后每次运行前逐文件 sha 复核；sample_token 关联读 fixtures/nusc_tables/<version>（build_nusc_tables_lance）"
+ },
+ "pipeline": [
+  {
+   "stage": "A",
+   "dj_ops": "rosbag_manifest_read",
+   "category": "source",
+   "impl": "daft_native"
+  },
+  {
+   "stage": "B",
+   "dj_ops": "rosbag_topic_extract",
+   "category": "mapper",
+   "impl": "udf"
+  },
+  {
+   "stage": "C",
+   "dj_ops": "h265_nal_parse",
+   "category": "mapper",
+   "impl": "udf"
+  },
+  {
+   "stage": "C",
+   "dj_ops": "h265_frame_offset_index",
+   "category": "mapper",
+   "impl": "daft_native"
+  },
+  {
+   "stage": "C",
+   "dj_ops": "h265_stream_assemble",
+   "category": "aggregate",
+   "impl": "udf"
+  },
+  {
+   "stage": "D",
+   "dj_ops": "video_frame_quality_join",
+   "category": "join",
+   "impl": "daft_native"
+  },
+  {
+   "stage": "E",
+   "dj_ops": "write_lance",
+   "category": "sink",
+   "impl": "lance"
+  }
+ ],
+ "params": {
+  "gop_size": 5,
+  "clock_domain": "msg_stamp",
+  "time_base": "1/1000000"
+ },
+ "engine_overrides": {
+  "use_ray": true,
+  "timing_tier": "p0"
+ },
+ "expected": {
+  "notes": "golden: check_golden_acceptance --core-set deep_extension --pipeline-id pipeline_ad_video_rosbag_ingest --result-json（从产物复算入湖门禁：守恒/码流与编码器原始输出逐字节一致/参数集指纹/offset 连续/GOP 结构/派生时间戳/关键帧数/必需列；正式验收须 bag rollup 已冻结提交且逐文件 sha 复核、nuscenes 档零失败帧）。入湖吞吐只在 s100 以上有意义；正式 perf 等 scale 解封，不写性能结论。"
+ }
+}

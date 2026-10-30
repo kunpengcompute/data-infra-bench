@@ -1,0 +1,31 @@
+{
+  "task_id": "video_vectorize_cpu@v0",
+  "description": "VID-3a CPU-prep subset per spec 2026.06-5: duration/resolution filters -> keyframe extraction -> frame quality filter. The two-layer runner materializes video_frames to Lance; GPU CLIP embedding is outside the CPU scope.",
+  "input": {
+    "kind": "lance",
+    "modality": "video",
+    "field": "file_path",
+    "path": "fixtures/canonical/msrvtt_video.lance",
+    "jsonl_mirror": "fixtures/canonical/msrvtt_video.mirror.jsonl",
+    "mirror_meta": "fixtures/canonical/msrvtt_video.mirror.meta.json",
+    "rows": 20
+  },
+  "pipeline": [
+    { "dj_ops": "video_duration_filter", "category": "filter", "params": { "min_duration": 0.5, "max_duration": 60.0 } },
+    { "dj_ops": "video_resolution_filter", "category": "filter", "params": { "min_width": 1, "max_width": 1920, "min_height": 1, "max_height": 1080 } },
+    { "dj_ops": "video_extract_frames_mapper", "category": "mapper", "params": { "frame_sampling_method": "all_keyframes" } },
+    { "dj_ops": "video_motion_score_filter", "category": "filter", "params": { "min_score": 0.0 } }
+  ],
+  "engine_overrides": {
+    "materialize_policy": "end",
+    "use_ray": true,
+    "ray_num_cpus": 16,
+    "dj_np": 16,
+    "timing_tier": "p0",
+    "concurrency_limits": { "io": 8 }
+  },
+  "expected": {
+    "output_rows_lte_input_rows": true,
+    "notes": "VID-3a excludes Daft explode/write_lance until runner supports list-column expansion and sink timing."
+  }
+}

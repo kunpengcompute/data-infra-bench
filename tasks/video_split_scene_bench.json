@@ -1,0 +1,38 @@
+{
+  "task_id": "video_split_scene_bench@v0",
+  "description": "视频分镜媒体公平对照（Daft stand-in vs DJ native）。file_manifest 含 file_path(Daft) 与 videos(DJ) 双字段，先用 scripts/data/build_media_fixture.py 生成 fixtures/media/videos + video_manifest.jsonl。可同时跑 daft_ray 与 datajuicer_native。",
+  "input": {
+    "kind": "file_manifest",
+    "field": "file_path",
+    "manifest_path": "fixtures/media/video_manifest.jsonl",
+    "rows": 20
+  },
+  "pipeline": [
+    {
+      "dj_ops": "video_split_by_scene_mapper",
+      "category": "mapper",
+      "resource_shape": ["cpu", "io"],
+      "params": {
+        "detector": "ContentDetector",
+        "threshold": 27.0,
+        "min_scene_len": 1,
+        "show_progress": false,
+        "save_dir": "/tmp/volc_bench_video_scenes",
+        "ffmpeg_extra_args": "-movflags frag_keyframe+empty_moov",
+        "output_format": "path"
+      }
+    }
+  ],
+  "engine_overrides": {
+    "materialize_policy": "end",
+    "use_ray": true,
+    "ray_num_cpus": 16,
+    "dj_np": 16,
+    "timing_tier": "p0",
+    "concurrency_limits": { "io": 8 }
+  },
+  "expected": {
+    "output_rows_eq_input_rows": true,
+    "notes": "DJ native 走官方 video_split_by_scene_mapper；Daft 走 ffmpeg scene-detect stand-in。行数保持输入样本口径，输出文件数量由算子内部字段/目录表示。"
+  }
+}

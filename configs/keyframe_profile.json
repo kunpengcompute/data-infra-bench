@@ -1,0 +1,11 @@
+{
+  "_ruling": "video keyframe 默认接受 native 形态差（显式声明，非引擎优劣结论）。",
+  "default": {
+    "name": "keyframe_native",
+    "status": "active",
+    "tolerance_derived_count": 1,
+    "daft_extraction": "read_video_frames 读全帧后按 is_key_frame 标记筛（IDR/packet-key）",
+    "dj_extraction": "ffmpeg select=eq(pict_type,I)（含 open-GOP 非 IDR I 帧）",
+    "declaration": "两侧关键帧定义是 decoder/native 栈语义差；derived-count 允许 ±1，仅 keyframe profile；报告不得据此下引擎优劣结论。fixed_count/uniform_fps/fixed_interval_ms/whole 必须 exact。"
+  }
+}

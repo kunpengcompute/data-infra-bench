@@ -1,0 +1,78 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "canonical_lance_media.schema.json",
+  "title": "Canonical media Lance dataset row contract",
+  "description": "媒体（image/audio/video/pdf）canonical Lance 表的每行契约。阶段1=路径进 Lance：存 file_path/rel_path + 元数据，媒体字节仍在磁盘，算子按 path 打开。固定字段所有模态共有；扩展字段按模态分层。版本字段保证 schema 演进可追踪。Daft 与 DJ JSONL mirror 必须基于同一行集合派生，input_fingerprint 一致。",
+  "schema_version": "1.0.0",
+  "type": "object",
+  "required": [
+    "sample_id",
+    "source_dataset",
+    "modality",
+    "file_path",
+    "rel_path",
+    "sha256",
+    "bytes",
+    "split",
+    "input_fingerprint"
+  ],
+  "properties": {
+    "sample_id": {
+      "type": "string",
+      "description": "样本稳定唯一 id；input_fingerprint 排序键。两机/两引擎对同一样本必须一致。"
+    },
+    "source_dataset": {
+      "type": "string",
+      "description": "来源数据集名（如 laion_subset / msrvtt / common_voice）。"
+    },
+    "modality": {
+      "type": "string",
+      "enum": ["image", "audio", "video", "pdf", "ad"],
+      "description": "模态。决定扩展字段与 loader 字段映射目标 key。"
+    },
+    "file_path": {
+      "type": "string",
+      "description": "运行时解析出的绝对路径（= fixture_root + rel_path）。不应入库为唯一可复现凭证——可复现靠 rel_path + sha256。"
+    },
+    "rel_path": {
+      "type": "string",
+      "description": "相对 canonical fixture root 的路径。跨机迁移只换 fixture_root，rel_path 不变。"
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "文件内容 sha256（小写 hex）。同源校验与 input_fingerprint 的内容锚。"
+    },
+    "bytes": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "文件字节数。"
+    },
+    "split": {
+      "type": "string",
+      "description": "数据划分（train/val/test/all 等）。"
+    },
+    "input_fingerprint": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "整表内容指纹（见 runner/canonical_contract.content_fingerprint）。同一表内每行相同；Daft 表与 DJ mirror 必须一致。"
+    },
+
+    "duration_s": {"type": ["number", "null"], "description": "音/视频时长秒（audio/video）。"},
+    "width": {"type": ["integer", "null"], "description": "宽（image/video）。"},
+    "height": {"type": ["integer", "null"], "description": "高（image/video）。"},
+    "fps": {"type": ["number", "null"], "description": "帧率（video）。"},
+    "sample_rate": {"type": ["integer", "null"], "description": "采样率 Hz（audio）。"},
+    "channels": {"type": ["integer", "null"], "description": "声道数（audio）。"},
+    "codec": {"type": ["string", "null"], "description": "编解码（audio/video）。"},
+    "format": {"type": ["string", "null"], "description": "容器/格式（如 mp4/wav/jpg/pdf）。"}
+  },
+  "additionalProperties": true,
+  "modality_extension_fields": {
+    "image": ["width", "height", "format"],
+    "audio": ["duration_s", "sample_rate", "channels", "codec", "format"],
+    "video": ["duration_s", "width", "height", "fps", "codec", "format"],
+    "pdf": ["format"],
+    "ad": ["format"]
+  }
+}

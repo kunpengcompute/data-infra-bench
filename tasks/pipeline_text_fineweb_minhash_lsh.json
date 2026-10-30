@@ -1,0 +1,123 @@
+{
+  "task_id": "pipeline_text_fineweb_minhash_lsh@v0",
+  "description": "Text near-duplicate dedup: the TXT-1 cleaning and quality filters, then MinHash-LSH near-duplicate dedup (64-dim MinHash -> 8 LSH bands -> bucket-min ID -> connected components -> filter), then chunk and write to Lance. Input is the frozen near-duplicate fixture text_neardup_s0 (real C4 documents + known near-duplicate variants, frozen source_doc_id, per-ID expectations), so the result can be checked document by document. Divergent candidate: Daft native MinHash and DJ use different hash families.",
+  "comparison": {
+    "family": "text_neardup_minhash_lsh",
+    "variant": "native_minhash_lsh",
+    "semantic_contract": "expected_ids",
+    "note": "Daft and DJ hash families differ; each engine must pass its own frozen expected-ID golden evidence before performance is compared."
+  },
+  "input": {
+    "kind": "lance",
+    "path": "fixtures/text_neardup_s0.lance",
+    "jsonl_mirror": "fixtures/text_neardup_s0.jsonl",
+    "manifest_path": "fixtures/text_neardup_s0.manifest.json",
+    "fixture_id": "text_neardup_s0",
+    "rows": 800,
+    "field": "text",
+    "id_field": "source_doc_id",
+    "bundle_freeze": "configs/fixture_freeze/text_neardup_s0.json",
+    "_note": "Built by scripts/data/build_text_neardup_fixture.py from fixtures/text_corpus_s0.lance (real corpus): 400 originals, 100 of them with 4 near-duplicate variants each (exact / spacing / one_word / chain, Jaccard >= 0.93 to their parent). Expected: 400 kept, 400 dropped (text_neardup_s0.expected.json). Build once and copy to other machines; do not rebuild per machine."
+  },
+  "pipeline": [
+    {
+      "dj_ops": "clean_html_mapper",
+      "category": "mapper"
+    },
+    {
+      "dj_ops": "clean_links_mapper",
+      "category": "mapper"
+    },
+    {
+      "dj_ops": "clean_email_mapper",
+      "category": "mapper"
+    },
+    {
+      "dj_ops": "clean_copyright_mapper",
+      "category": "mapper"
+    },
+    {
+      "dj_ops": "fix_unicode_mapper",
+      "category": "mapper"
+    },
+    {
+      "dj_ops": "punctuation_normalization_mapper",
+      "category": "mapper"
+    },
+    {
+      "dj_ops": "whitespace_normalization_mapper",
+      "category": "mapper"
+    },
+    {
+      "dj_ops": "text_length_filter",
+      "category": "filter",
+      "params": {
+        "min_len": 5,
+        "max_len": 100000
+      }
+    },
+    {
+      "dj_ops": "alphanumeric_filter",
+      "category": "filter",
+      "params": {
+        "min_ratio": 0.2
+      }
+    },
+    {
+      "dj_ops": "language_id_score_filter",
+      "category": "filter",
+      "params": {
+        "lang": "en",
+        "min_score": 0.1
+      }
+    },
+    {
+      "dj_ops": "perplexity_filter",
+      "category": "filter",
+      "params": {
+        "max_ppl": 1000000
+      }
+    },
+    {
+      "dj_ops": "document_minhash_deduplicator",
+      "category": "deduplicator",
+      "params": {
+        "tokenization": "space",
+        "window_size": 5,
+        "lowercase": true,
+        "num_permutations": 64,
+        "num_bands": 8,
+        "num_rows_per_band": 8
+      }
+    },
+    {
+      "dj_ops": "text_chunk_mapper",
+      "category": "mapper",
+      "params": {
+        "chunk_size": 256
+      }
+    },
+    {
+      "dj_ops": "write_lance",
+      "category": "sink",
+      "params": {
+        "output_uri": "fixtures/text_neardup_minhash_lsh_out.lance",
+        "mode": "overwrite"
+      }
+    }
+  ],
+  "engine_overrides": {
+    "materialize_policy": "end",
+    "use_ray": true,
+    "ray_num_cpus": 4,
+    "dj_np": 4,
+    "timing_tier": "p0",
+    "official_text_ops": true
+  },
+  "expected": {
+    "output_rows_lte_input_rows": true,
+    "minhash_num_permutations": 64,
+    "lsh_bands": 8,
+    "notes": "Daft side: native 5-step MinHash-LSH, zero Python UDF (runner/minhash_lsh.py), aligned to DJ document_minhash_deduplicator: DJ space tokenization, keep the smallest frozen source_doc_id per near-duplicate connected component (same as DJ union-find root on input order), texts with fewer than window_size words dropped (DJ raises on them and skips the row). Cleaning uses the official DJ text ops on both engines (official_text_ops). Only the hash family differs (DJ sha1 + RandomState(42) vs Daft's own), so pairs near the LSH threshold can go either way; the fixture keeps every designed pair at Jaccard >= 0.93, far from it. Check by ID (golden id_expectations, both engines): each run declares its own output in metrics.run_outputs (path + Lance version) and golden opens exactly that version. Daft: the sink it wrote. DJ: run with cluster_profile {\"include_output_export\": true}; the runner writes the export to a per-run Lance under the DJ work dir. A DJ run without export has no output of its own and fails golden instead of reading the task sink path. The expected file is checked against expected_sha256 in the fixture manifest before use. Dev-box run 2026-10-26 on text_neardup_s0 (800 rows): Daft 400 / DJ 400 kept, both exactly match the per-ID expectation (0 missing, 0 wrongly kept). Exact dedup on the same input keeps 700 on both engines, i.e. MinHash-LSH removes 300 more near-duplicates."
+  }
+}

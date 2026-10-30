@@ -1,0 +1,31 @@
+{
+  "task_id": "image_laion_clean_scale@v0",
+  "description": "IMG-1 scale variant (SCALE_INPUT_FREEZE: image=5000). Same pipeline as image_laion_clean_canonical but reads the 5000-image scale canonical Lance (laion_subset inline JPEG extracted to real files, promoted off raw). For parallelism curves / perf; canonical@20 stays the golden smoke anchor.",
+  "input": {
+    "kind": "lance",
+    "modality": "image",
+    "field": "file_path",
+    "path": "fixtures/canonical/laion_subset_scale_image.lance",
+    "jsonl_mirror": "fixtures/canonical/laion_subset_scale_image.mirror.jsonl",
+    "mirror_meta": "fixtures/canonical/laion_subset_scale_image.mirror.meta.json",
+    "rows": 5000
+  },
+  "pipeline": [
+    { "dj_ops": "image_shape_filter", "category": "filter", "params": { "min_width": 64, "max_width": 10000, "min_height": 64, "max_height": 10000 } },
+    { "dj_ops": "image_aspect_ratio_filter", "category": "filter", "params": { "min_ratio": 0.2, "max_ratio": 5.0 } },
+    { "dj_ops": "image_size_filter", "category": "filter", "params": { "min_size": "1KB", "max_size": "20MB" } }
+  ],
+  "engine_overrides": {
+    "materialize_policy": "end",
+    "use_ray": true,
+    "ray_num_cpus": 16,
+    "dj_np": 16,
+    "timing_tier": "p0",
+    "official_media_ops": true,
+    "concurrency_limits": { "io": 8 }
+  },
+  "expected": {
+    "output_rows_lte_input_rows": true,
+    "notes": "Scale input for throughput curves; cluster_profile overrides ray_num_cpus/into_partitions per sweep point. Not a golden anchor."
+  }
+}

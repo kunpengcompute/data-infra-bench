@@ -1,0 +1,49 @@
+{
+ "_note": "AD 视频取帧 pipeline 的输入范围与编码参数（runner/ad_video_common.load_video_tier 只认这里）。s0 自带 scene 清单；s10/s100/all 复用 configs/ad_hardcase_scene_tiers.json 的同名分档。bag_rollup_sha256 = build_nusc_h265_rosbag.py 生成并冻结的 bag 清单 rollup，非空时入湖每次强制一致；bag 只生成一次、复制到各 benchmark 主机后按 sha 校验（编码器跨架构不保证同字节）。",
+ "scene_source": "ad_hardcase_scene_tiers.json",
+ "cameras": [
+  "CAM_FRONT",
+  "CAM_FRONT_RIGHT",
+  "CAM_FRONT_LEFT",
+  "CAM_BACK",
+  "CAM_BACK_LEFT",
+  "CAM_BACK_RIGHT"
+ ],
+ "encoder": {
+  "codec": "libx265",
+  "preset": "medium",
+  "framerate": 12,
+  "pix_fmt": "yuv420p",
+  "x265_params": "keyint=5:min-keyint=5:scenecut=0:open-gop=0:bframes=0:repeat-headers=1:info=0",
+  "gop_size": 5,
+  "bitstream": "annex-b"
+ },
+ "bag": {
+  "format": "rosbag1",
+  "msgtype": "foxglove_msgs/msg/CompressedVideo",
+  "topic_template": "/{channel}/h265",
+  "clock_domain": "msg_stamp",
+  "compression": "none"
+ },
+ "tiers": {
+  "s0": {
+   "scene_names": [
+    "scene-0061"
+   ],
+   "names_sha256": "18441467be0367cfc24e1d1ef8951934e2b064b1c23417db025638d7fb135350",
+   "bag_rollup_sha256": null
+  },
+  "s10": {
+   "from_scene_tier": "s10",
+   "bag_rollup_sha256": null
+  },
+  "s100": {
+   "from_scene_tier": "s100",
+   "bag_rollup_sha256": null
+  },
+  "all": {
+   "from_scene_tier": "all",
+   "bag_rollup_sha256": null
+  }
+ }
+}

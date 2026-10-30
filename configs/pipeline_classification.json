@@ -1,0 +1,37 @@
+{
+  "_ruling": "设计裁定 2026-07-03 Phase 0 裁定②：14 条 pipeline 四分层。core 进正式表(须 compute+入湖 Lance，不得含 stub_todo)；parity=机制对齐；engine_best=含 CLIP/VLM/GPU/model stub 不进 CPU 正式表；legacy_debug=旧/smoke/test-only。",
+  "core_business": [
+    "pipeline_text_fineweb_full_min",
+    "text_corpus_minhash_dedup",
+    "pipeline_text_vectorize_full_min",
+    "audio_asr_prep_canonical",
+    "video_clip_etl_canonical",
+    "video_scene_split_etl",
+    "video_vectorize_cpu",
+    "image_laion_clean_canonical",
+    "image_coco_audit",
+    "pipeline_pdf_full_min",
+    "pipeline_ad_nuscenes_min"
+  ],
+  "framework_parity": [
+    "text_anti_join_test"
+  ],
+  "engine_best": [
+    "pipeline_image_full_min",
+    "pipeline_video_full_min"
+  ],
+  "legacy_debug_prefixes": [
+    "text_web_clean",
+    "text_db_pipeline",
+    "video_db_pipeline"
+  ],
+  "_deep_extension_note": "Core 外深度扩展链（不属 14 条四分层，不进 CPU 正式表计数）；golden 用 --core-set deep_extension 单独验。",
+  "deep_extension": [
+    "pipeline_ad_nuscenes_deep",
+    "pipeline_ad_hardcase_nuscenes",
+    "pipeline_ad_video_rosbag_ingest",
+    "pipeline_ad_video_gop_dataloader"
+  ],
+  "_divergent_candidate_note": "结果有分歧的 benchmark 候选（不属 14 条四分层，不进严格双引擎一致的正式矩阵）：两引擎同参数同输入，但实现口径无法逐位对齐（如原生 Daft MinHash 与 DJ 哈希族不同），只比行数/按 ID 期望与耗时；golden 用 --core-set divergent_candidate 单独验。",
+  "divergent_candidate": ["pipeline_text_fineweb_minhash_lsh"]
+}

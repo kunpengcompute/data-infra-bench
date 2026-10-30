@@ -1,0 +1,52 @@
+{
+  "_ruling": "设计裁定 2026-07-03 D4 框架第一阶段：只定字段结构，阈值先 TBD(null)。TBD 只让框架 dry-run 通过，不解封正式 perf(unblock_perf=false)。阈值属产品/数据口径，待 设计 拍板后逐模态填 <度量>_min 并置 unblock_perf=true 才解封 scale perf。",
+  "unblock_perf": false,
+  "modalities": {
+    "text": {
+      "rows_min": null,
+      "bytes_min": null,
+      "files_min": null
+    },
+    "image": {
+      "objects_min": null,
+      "bytes_min": null,
+      "files_min": null
+    },
+    "audio": {
+      "files_min": null,
+      "duration_s_min": null,
+      "segments_min": null,
+      "bytes_min": null
+    },
+    "video": {
+      "files_min": null,
+      "duration_s_min": null,
+      "frames_min": null,
+      "bytes_min": null
+    },
+    "pdf": {
+      "files_min": null,
+      "pages_min": null,
+      "bytes_min": null
+    },
+    "ad": {
+      "scenes_min": null,
+      "samples_min": null,
+      "sensor_records_min": null,
+      "bytes_min": null
+    }
+  },
+  "pipelines": {
+    "pipeline_text_fineweb_full_min":   {"modality": "text",  "partition_spec": null, "source_dataset": null, "source_version": null},
+    "text_corpus_minhash_dedup":        {"modality": "text",  "partition_spec": null, "source_dataset": null, "source_version": null},
+    "pipeline_text_vectorize_full_min": {"modality": "text",  "partition_spec": null, "source_dataset": null, "source_version": null},
+    "audio_asr_prep_canonical":         {"modality": "audio", "partition_spec": null, "source_dataset": null, "source_version": null},
+    "video_clip_etl_canonical":         {"modality": "video", "partition_spec": null, "source_dataset": null, "source_version": null},
+    "video_scene_split_etl":            {"modality": "video", "partition_spec": null, "source_dataset": null, "source_version": null},
+    "video_vectorize_cpu":              {"modality": "video", "partition_spec": null, "source_dataset": null, "source_version": null},
+    "image_laion_clean_canonical":      {"modality": "image", "partition_spec": null, "source_dataset": null, "source_version": null},
+    "image_coco_audit":                 {"modality": "image", "partition_spec": null, "source_dataset": null, "source_version": null},
+    "pipeline_pdf_full_min":            {"modality": "pdf",   "partition_spec": null, "source_dataset": null, "source_version": null},
+    "pipeline_ad_nuscenes_min":         {"modality": "ad",    "partition_spec": null, "source_dataset": null, "source_version": null}
+  }
+}

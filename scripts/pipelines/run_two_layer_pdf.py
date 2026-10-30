@@ -1,0 +1,105 @@
+#!/usr/bin/env python3
+"""跑一条两层 PDF pipeline → 5 张 Lance 表（深度 Golden 合同 T0+T1）。
+
+合同：configs/golden_acceptance.json。产 media_objects / pdf_pages / pdf_blocks /
+pdf_chunks / pdf_failures，并写 golden run_result（供 check_golden_acceptance.py --result-json）。
+
+用法::
+
+    python scripts/pipelines/run_two_layer_pdf.py \\
+        --manifest $DE/fixtures/media/pdf_manifest.jsonl \\
+        --out-dir  $OUT/two_layer/pdf \\
+        --result-json $OUT/pdf_deep_result.json
+
+manifest 每行 JSON：{"sample_id"|"source_id": <冻结稳定键>, "file_path": <PDF 路径>}。
+缺 tesseract/poppler 时扫描件页 honest skip（ocr_status=unavailable → text_source=none → 失败路由），
+不崩、不伪造。
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+
+def _read_manifest(path: Path) -> list[dict]:
+    rows: list[dict] = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if line and not line.startswith("#"):   # 跳注释/空行(与 pdf_fixture_registry 一致)
+            rows.append(json.loads(line))
+    return rows
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="run two-layer PDF pipeline -> 5 Lance tables (deep golden)")
+    ap.add_argument("--manifest", required=True, help="PDF manifest jsonl（sample_id/source_id + file_path）")
+    ap.add_argument("--out-dir", required=True, help="5 张 Lance 表输出目录")
+    ap.add_argument("--result-json", default=None, help="写 golden run_result JSON（供 check_golden_acceptance）")
+    ap.add_argument("--metrics-json", default=None, help="写 metrics JSON")
+    ap.add_argument("--chunk-size", type=int, default=256)
+    ap.add_argument("--ocr-dpi", type=int, default=150)
+    ap.add_argument("--ocr-lang", default="eng")
+    ap.add_argument("--no-ocr", action="store_true", help="禁用 OCR 兜底（仅文本层，扫描件将全部 none）")
+    args = ap.parse_args()
+
+    from paths import resolve_data_path
+    from runner.two_layer_pdf import run_two_layer_pdf
+
+    # manifest 路径：登记表在**仓库**(configs/)，历史输入 manifest 在**数据根**——
+    # 两处都试，仓库根优先，首个存在的胜（避免把 configs/ 误拼到数据根找不到）。
+    def _resolve_manifest(arg: str) -> Path:
+        p = Path(arg)
+        if p.is_absolute():
+            return p
+        cands = [Path.cwd() / p, _REPO_ROOT / p]
+        try:
+            cands.append(Path(resolve_data_path(arg)))
+        except Exception:
+            pass
+        for c in cands:
+            if c.exists():
+                return c
+        return _REPO_ROOT / p  # 兜底：报错信息用仓库相对
+
+    rows = _read_manifest(_resolve_manifest(args.manifest))
+    # manifest 里 file_path 相对时按数据根解析（样本在数据根，非仓库）
+    for r in rows:
+        fp = str(r.get("file_path") or "")
+        if fp and not Path(fp).is_absolute():
+            r["file_path"] = str(resolve_data_path(fp))
+
+    metrics = run_two_layer_pdf(
+        rows, args.out_dir, chunk_size=args.chunk_size,
+        ocr_dpi=args.ocr_dpi, ocr_lang=args.ocr_lang, enable_ocr=not args.no_ocr)
+
+    if args.result_json:
+        Path(args.result_json).parent.mkdir(parents=True, exist_ok=True)
+        # golden CLI 消费 {pipeline_id: run_result}
+        Path(args.result_json).write_text(
+            json.dumps({"pipeline_pdf_full_min": metrics["run_result"]}, ensure_ascii=False, indent=2),
+            encoding="utf-8")
+    if args.metrics_json:
+        Path(args.metrics_json).parent.mkdir(parents=True, exist_ok=True)
+        Path(args.metrics_json).write_text(json.dumps(metrics, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    print("[two-layer-pdf] metrics:")
+    print(json.dumps({k: v for k, v in metrics.items() if k not in ("run_result",)},
+                     ensure_ascii=False, indent=2))
+    print(f"[two-layer-pdf] {metrics['n_documents']} docs → {metrics['n_pages']} pages / "
+          f"{metrics['n_blocks']} blocks / {metrics.get('n_tables', 0)} tables / "
+          f"{metrics['n_chunks']} chunks / {metrics['n_failures']} failures")
+    print(f"[two-layer-pdf] document_status: {metrics['document_status_breakdown']} "
+          f"failures: {metrics['failure_breakdown']}")
+    for t, uri in metrics["lance_outputs"].items():
+        print(f"[two-layer-pdf]   {t} -> {uri}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,30 @@
+{
+  "task_id": "pipeline_text_vectorize_full_min@v0",
+  "description": "X-2 core: cleaned FineWeb text + REAL BGE vectorize (MiniLM 384) -> fixed_size_list Lance (ANN-ready).",
+  "input": {
+    "kind": "lance",
+    "path": "fixtures/text_fineweb_edu_s0.lance",
+    "jsonl_mirror": "fixtures/text_fineweb_edu_s0.jsonl",
+    "manifest_path": "fixtures/text_fineweb_edu_s0.manifest.json",
+    "fixture_id": "text_fineweb_edu_s0",
+    "rows": 32,
+    "field": "text"
+  },
+  "pipeline": [
+    { "dj_ops": "whitespace_normalization_mapper", "category": "mapper" },
+    { "dj_ops": "text_length_filter", "category": "filter", "params": { "min_len": 5, "max_len": 100000 } },
+    { "dj_ops": "bge_vectorize_mapper", "category": "mapper", "params": { "dim": 384, "model_name": "all-MiniLM-L6-v2", "emit_vector": true } },
+    { "dj_ops": "write_lance", "category": "sink", "params": { "output_uri": "fixtures/text_vectorize_full_min_out.lance", "mode": "overwrite", "vector_dim": 384, "field": "embedding" } }
+  ],
+  "engine_overrides": {
+    "materialize_policy": "end",
+    "use_ray": true,
+    "ray_num_cpus": 4,
+    "dj_np": 4,
+    "timing_tier": "p0"
+  },
+  "expected": {
+    "output_rows_lte_input_rows": true,
+    "notes": "REAL BGE (sentence-transformers all-MiniLM-L6-v2, 384-dim) -> Lance fixed_size_list<float>[384]; 缺库/模型 loud fail（core 不得用 stub）。"
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "fixture_id": "text_neardup_s0",
+  "status": "pending",
+  "_note": "Repo-side freeze record for the text_neardup_s0 bundle; the only authority for which files a formal run may use. status=pending means no bundle has been frozen yet: formal runs and golden refuse. Build the bundle once on one benchmark host (build_text_neardup_fixture.py + build_input_fingerprint_sidecar.py), run scripts/data/freeze_fixture_bundle.py --record configs/fixture_freeze/text_neardup_s0.json --write, commit this file, copy the five files unchanged to the other machine and run --check there.",
+  "files": {
+    "lance": "fixtures/text_neardup_s0.lance",
+    "jsonl_mirror": "fixtures/text_neardup_s0.jsonl",
+    "manifest": "fixtures/text_neardup_s0.manifest.json",
+    "expected": "fixtures/text_neardup_s0.expected.json",
+    "fingerprint_sidecar": "fixtures/text_neardup_s0.mirror.meta.json"
+  },
+  "components": null,
+  "bundle_sha256": null,
+  "frozen": null
+}

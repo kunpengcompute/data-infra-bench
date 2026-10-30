@@ -1,0 +1,32 @@
+{
+  "task_id": "pipeline_video_full_min@v0",
+  "description": "VID full/min smoke: CPU ffmpeg chain + fake GPU aesthetics/caption + explode + Lance sink.",
+  "input": {
+    "kind": "file_manifest",
+    "field": "file_path",
+    "manifest_path": "fixtures/media/video_manifest.jsonl",
+    "rows": 2
+  },
+  "pipeline": [
+    { "dj_ops": "video_ffmpeg_wrapped_mapper", "category": "mapper", "params": { "filter_name": "null", "filter_kwargs": {} } },
+    { "dj_ops": "video_resize_resolution_mapper", "category": "mapper", "params": { "min_width": 1, "max_width": 320, "min_height": 1, "max_height": 240, "force_original_aspect_ratio": "decrease" } },
+    { "dj_ops": "video_split_by_scene_mapper", "category": "mapper", "params": { "threshold": 0.3 } },
+    { "dj_ops": "video_extract_frames_mapper", "category": "mapper", "params": { "frame_sampling_method": "uniform", "frame_num": 2 } },
+    { "dj_ops": "explode", "category": "structural" },
+    { "dj_ops": "video_aesthetics_filter", "category": "filter", "params": { "min_score": 0.0 } },
+    { "dj_ops": "video_captioning_from_vlm_mapper", "category": "mapper" },
+    { "dj_ops": "write_lance", "category": "sink", "params": { "output_uri": "fixtures/video_full_min_out.lance", "mode": "overwrite" } }
+  ],
+  "engine_overrides": {
+    "materialize_policy": "end",
+    "use_ray": true,
+    "ray_num_cpus": 4,
+    "dj_np": 4,
+    "timing_tier": "p0",
+    "into_partitions": 4
+  },
+  "expected": {
+    "output_rows_gte_input_rows": true,
+    "notes": "video_aesthetics/caption are smoke stubs; this task validates pipeline wiring only."
+  }
+}

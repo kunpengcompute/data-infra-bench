@@ -1,0 +1,271 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "parallelism_policy",
+  "description": "并行度策略配置 schema。只存标定常数/阈值/上限/护栏/证据;公式逻辑在 runner/parallelism_policy.py。三层边界:invariants(不变式,不可违反)/ recommendations(性能建议,可被 sweep override 超过)/ rules(推导规则,带 input_unit 与 scope)。",
+  "type": "object",
+  "required": [
+    "version",
+    "invariants",
+    "unknown_size_default",
+    "recommendations",
+    "rules"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "version": {
+      "type": "string",
+      "description": "策略版本(semver)"
+    },
+    "invariants": {
+      "type": "object",
+      "description": "语义不变式:override 违反即报错,绝不静默 clamp",
+      "required": [
+        "min_value",
+        "enforce_actor_total_cap"
+      ],
+      "properties": {
+        "min_value": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "并行度下限(恒 >=1)"
+        },
+        "enforce_actor_total_cap": {
+          "type": "boolean",
+          "description": "是否强制 mapper_pools*udf_concurrency<=cpu_budget(AD 事故不变式)"
+        }
+      },
+      "additionalProperties": false
+    },
+    "unknown_size_default": {
+      "type": "object",
+      "description": "缺数据统计量时的确定性 fallback(保守 bootstrap,非画像标定)",
+      "required": [
+        "value",
+        "kind"
+      ],
+      "properties": {
+        "value": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "conservative_bootstrap",
+            "calibrated"
+          ]
+        },
+        "evidence": {
+          "type": "object"
+        }
+      },
+      "additionalProperties": false
+    },
+    "recommendations": {
+      "type": "array",
+      "description": "性能建议(可被显式 sweep override 超过,超过时决策记 exceeds_structural_recommendation)",
+      "items": {
+        "type": "object",
+        "required": [
+          "rule_id",
+          "kind",
+          "status",
+          "scope"
+        ],
+        "properties": {
+          "rule_id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "barrier_n1",
+              "usl_peak_cap"
+            ]
+          },
+          "forces_value": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "barrier_n1 强推的 N(1)"
+          },
+          "peak_cap": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "USL N* 建议上限"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "active",
+              "draft"
+            ]
+          },
+          "scope": {
+            "$ref": "#/definitions/scope"
+          },
+          "evidence": {
+            "$ref": "#/definitions/evidence"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "rules": {
+      "type": "array",
+      "description": "静态推导规则。resolver 只消费 status=active 且 scope 匹配者;draft/跨scope → 系统默认+warning",
+      "items": {
+        "type": "object",
+        "required": [
+          "rule_id",
+          "axis",
+          "input_unit",
+          "cpu_cap",
+          "min_value",
+          "status",
+          "scope"
+        ],
+        "properties": {
+          "rule_id": {
+            "type": "string"
+          },
+          "axis": {
+            "type": "string",
+            "enum": [
+              "into_partitions",
+              "udf_concurrency",
+              "fanout_partitions"
+            ]
+          },
+          "input_unit": {
+            "type": "string",
+            "enum": [
+              "rows",
+              "objects",
+              "frames",
+              "segments",
+              "work_units"
+            ],
+            "description": "本规则标定所用单位;解析时 DataSize.unit 必须一致,否则回落系统默认"
+          },
+          "units_per_partition": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "description": "每分区工作量;null=未标定(规则应为 draft)"
+          },
+          "cpu_cap": {
+            "type": "boolean",
+            "description": "是否 min(N, cpu_budget)"
+          },
+          "min_value": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "peak_n_cap": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "扩展型上限(来自 USL N*),带 scope"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "active",
+              "draft"
+            ]
+          },
+          "scope": {
+            "$ref": "#/definitions/scope"
+          },
+          "evidence": {
+            "$ref": "#/definitions/evidence"
+          },
+          "workload_kind": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "keyframe_frames",
+              "physical_segments",
+              "vector_emit",
+              "barrier",
+              "generic_row",
+              "media_object",
+              null
+            ],
+            "description": "结构化负载类型;规则只匹配该结构(设计裁定 2026-07-25)"
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "definitions": {
+    "scope": {
+      "type": "object",
+      "description": "标定适用作用域;跨 scope 使用 → 保守回退+warning(防常数变隐藏死值)",
+      "properties": {
+        "engine": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "daft_ray",
+            "datajuicer_native",
+            null
+          ]
+        },
+        "arch": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "如 arm64/x86_64;null=不限"
+        },
+        "cpu_budget_range": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "integer"
+          },
+          "minItems": 2,
+          "maxItems": 2
+        }
+      },
+      "additionalProperties": false
+    },
+    "evidence": {
+      "type": "object",
+      "description": "标定证据/provenance",
+      "properties": {
+        "pipelines": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "basis": {
+          "type": "string"
+        },
+        "run": {
+          "type": "string"
+        },
+        "sha": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": true
+    }
+  }
+}

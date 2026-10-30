@@ -1,0 +1,30 @@
+{
+  "task_id": "video_clip_etl@v0",
+  "description": "VID-1 per spec 2026.06-5 CPU chain for InternVid clip-level cleanup. P0 uses video_path/file_manifest B-tier; P1+ GopVideo write_lance is tracked in .",
+  "input": {
+    "kind": "file_manifest",
+    "field": "file_path",
+    "manifest_path": "fixtures/media/video_manifest.jsonl",
+    "rows": 1000
+  },
+  "pipeline": [
+    { "dj_ops": "video_ffmpeg_wrapped_mapper", "category": "mapper", "params": { "filter_name": "null", "filter_kwargs": {} } },
+    { "dj_ops": "video_resize_resolution_mapper", "category": "mapper", "params": { "min_width": 1, "max_width": 1280, "min_height": 1, "max_height": 720, "force_original_aspect_ratio": "decrease" } },
+    { "dj_ops": "video_duration_filter", "category": "filter", "params": { "min_duration": 0.5, "max_duration": 60.0 } },
+    { "dj_ops": "video_resolution_filter", "category": "filter", "params": { "min_width": 1, "max_width": 1280, "min_height": 1, "max_height": 720 } },
+    { "dj_ops": "video_extract_frames_mapper", "category": "mapper", "params": { "frame_sampling_method": "all_keyframes" } },
+    { "dj_ops": "video_motion_score_filter", "category": "filter", "params": { "min_score": 0.0 } }
+  ],
+  "engine_overrides": {
+    "materialize_policy": "end",
+    "use_ray": true,
+    "ray_num_cpus": 16,
+    "dj_np": 16,
+    "timing_tier": "p0",
+    "concurrency_limits": { "io": 8 }
+  },
+  "expected": {
+    "output_rows_lte_input_rows": true,
+    "notes": "Step 6 write_lance/GopVideo target state is not represented as a DJ op in the current runner."
+  }
+}

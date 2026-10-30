@@ -1,0 +1,35 @@
+{
+  "task_id": "text_fineweb_edu_pipeline@v0",
+  "description": "TXT-1 real-data entry per spec 2026.06-5: FineWeb-Edu parquet shards downloaded from hf-mirror, converted to Lance+JSONL by scripts/data/build_real_text_dataset.py. This task runs the CPU row-wise subset on real rows; perplexity_filter and document_deduplicator remain explicit barrier/model follow-ups rather than fake row UDFs.",
+  "input": {
+    "kind": "lance",
+    "path": "fixtures/text_fineweb_edu_s0.lance",
+    "jsonl_mirror": "fixtures/text_fineweb_edu_s0.jsonl",
+    "manifest_path": "fixtures/text_fineweb_edu_s0.manifest.json",
+    "fixture_id": "text_fineweb_edu_s0",
+    "rows": 1000,
+    "field": "text"
+  },
+  "pipeline": [
+    { "dj_ops": "clean_html_mapper", "category": "mapper" },
+    { "dj_ops": "clean_links_mapper", "category": "mapper" },
+    { "dj_ops": "clean_email_mapper", "category": "mapper" },
+    { "dj_ops": "whitespace_normalization_mapper", "category": "mapper" },
+    { "dj_ops": "language_id_score_filter", "category": "filter", "params": { "lang": "en", "min_score": 0.6 } },
+    { "dj_ops": "text_length_filter", "category": "filter", "params": { "min_len": 50, "max_len": 100000 } },
+    { "dj_ops": "text_chunk_mapper", "category": "mapper", "params": { "lang": "en" } }
+  ],
+  "engine_overrides": {
+    "materialize_policy": "end",
+    "use_ray": true,
+    "ray_num_cpus": 4,
+    "dj_np": 4,
+    "timing_tier": "p0",
+    "official_text_ops": true,
+    "concurrency_limits": {}
+  },
+  "expected": {
+    "output_rows_lte_input_rows": true,
+    "notes": "S0 rows default to 1000 for chain validation. Missing scored TXT-1 stages: perplexity_filter and document_deduplicator."
+  }
+}

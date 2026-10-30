@@ -1,0 +1,239 @@
+{
+  "version": "2026-06-30",
+  "description": "Single source of truth for formal pipeline runs. The core 4-modality matrix is closed; the full 14-pipeline dual-engine matrix is not closed. smoke proves functionality; fair_e2e proves the fair-run path; scale is reserved for representative performance after per-pipeline data thresholds are frozen.",
+  "defaults": {
+    "profile_name": "smoke",
+    "smoke_rounds": 1,
+    "fair_e2e_rounds": 5,
+    "scale_rounds": 5,
+    "cluster_profile": {
+      "materialize_policy": "end",
+      "timing_tier": "p0"
+    },
+    "runtime_locks": {
+      "ray_lifecycle": "warm",
+      "cache_mode": "warm",
+      "numa_policy": "cpunode0_membind0"
+    }
+  },
+  "groups": {
+    "core_dual_engine": {
+      "description": "Closed 4-modality dual-engine functional matrix. Media tasks use canonical Lance; legacy file_manifest media tasks are smoke/debug only.",
+      "tasks": [
+        "pipeline_text_fineweb_full_min",
+        "image_laion_clean_canonical",
+        "audio_asr_prep_canonical",
+        "video_clip_etl_canonical"
+      ]
+    },
+    "target_14": {
+      "description": "Current 14-pipeline target matrix: 11 core business pipelines, 1 framework-parity case, and 2 engine-best cases. Excludes legacy media regressions and attribution micro-benchmarks.",
+      "tasks": [
+        "pipeline_text_fineweb_full_min",
+        "image_laion_clean_canonical",
+        "audio_asr_prep_canonical",
+        "video_clip_etl_canonical",
+        "text_corpus_minhash_dedup",
+        "image_coco_audit",
+        "video_scene_split_etl",
+        "video_vectorize_cpu",
+        "pipeline_ad_nuscenes_min",
+        "pipeline_pdf_full_min",
+        "pipeline_text_vectorize_full_min",
+        "pipeline_image_full_min",
+        "pipeline_video_full_min",
+        "text_anti_join_test"
+      ]
+    },
+    "legacy_media_file_manifest": {
+      "description": "Legacy media file_manifest smoke/debug fallback. Keep runnable for regression protection; do not use as the formal media input contract.",
+      "tasks": [
+        "image_laion_clean",
+        "audio_asr_prep",
+        "video_clip_etl"
+      ]
+    },
+    "dual_engine_candidate": {
+      "description": "Design-review candidates. Do not run DJ by default until DJ parity is explicitly closed.",
+      "tasks": [
+        "text_corpus_minhash_dedup",
+        "image_coco_audit",
+        "video_scene_split_etl",
+        "video_vectorize_cpu"
+      ]
+    },
+    "divergent_candidate": {
+      "description": "Frozen-input candidates whose engines may use different internal algorithms. Each run must pass its declared semantic contract; performance is compared without asserting byte-identical intermediate hashes.",
+      "tasks": [
+        "pipeline_text_fineweb_minhash_lsh"
+      ]
+    },
+    "daft_only": {
+      "description": "No DJ fair baseline yet; run as Daft functional/engineering coverage only.",
+      "tasks": [
+        "pipeline_ad_nuscenes_min",
+        "pipeline_pdf_full_min",
+        "pipeline_text_vectorize_full_min",
+        "pipeline_image_full_min",
+        "pipeline_video_full_min",
+        "text_anti_join_test"
+      ]
+    },
+    "attribution_only": {
+      "description": "Single-operator or micro-bench cases. Never use for fair E2E totals.",
+      "tasks": [
+        "audio_ffmpeg_wrapped_bench",
+        "image_blur_bench",
+        "image_shape_bench",
+        "video_resize_resolution_bench",
+        "video_extract_frames_bench",
+        "video_ffmpeg_wrapped_bench",
+        "video_split_key_frame_bench",
+        "video_split_scene_bench"
+      ]
+    }
+  },
+  "pipelines": {
+    "pipeline_text_fineweb_full_min": {
+      "modality": "text",
+      "task": "pipeline_text_fineweb_full_min",
+      "engines": ["daft_ray", "datajuicer_native"],
+      "status": "frozen_core",
+      "scale_threshold": {
+        "status": "not_frozen",
+        "notes": "Needs real rows/unique rows decision before representative performance claims."
+      }
+    },
+    "image_laion_clean": {
+      "modality": "image",
+      "task": "image_laion_clean",
+      "engines": ["daft_ray", "datajuicer_native"],
+      "status": "legacy_file_manifest_smoke",
+      "matrix_note": "Legacy file_manifest fallback retained for smoke/debug regression only. Formal media matrix uses image_laion_clean_canonical.",
+      "scale_threshold": {
+        "status": "not_frozen",
+        "notes": "Needs unique image count and total bytes threshold."
+      }
+    },
+    "image_laion_clean_canonical": {
+      "modality": "image",
+      "task": "image_laion_clean_canonical",
+      "engines": ["daft_ray", "datajuicer_native"],
+      "status": "canonical_media_core",
+      "matrix_note": "Canonical Lance migration task: Daft reads laion_subset_image.lance; DJ reads the same-source JSONL mirror."
+    },
+    "audio_asr_prep": {
+      "modality": "audio",
+      "task": "audio_asr_prep",
+      "engines": ["daft_ray", "datajuicer_native"],
+      "status": "legacy_file_manifest_smoke",
+      "matrix_note": "Legacy file_manifest fallback retained for smoke/debug regression only. Formal media matrix uses audio_asr_prep_canonical.",
+      "scale_threshold": {
+        "status": "not_frozen",
+        "notes": "Needs unique audio file count, duration, and total bytes threshold."
+      }
+    },
+    "audio_asr_prep_canonical": {
+      "modality": "audio",
+      "task": "audio_asr_prep_canonical",
+      "engines": ["daft_ray", "datajuicer_native"],
+      "status": "canonical_media_core",
+      "matrix_note": "Canonical Lance migration task: Daft reads librispeech_audio.lance; DJ reads the same-source JSONL mirror."
+    },
+    "video_clip_etl": {
+      "modality": "video",
+      "task": "video_clip_etl",
+      "engines": ["daft_ray", "datajuicer_native"],
+      "status": "legacy_file_manifest_smoke",
+      "matrix_note": "Legacy file_manifest fallback retained for smoke/debug regression only. Formal media matrix uses video_clip_etl_canonical.",
+      "scale_threshold": {
+        "status": "not_frozen",
+        "notes": "Needs unique clip count, duration, resolution, and total bytes threshold."
+      }
+    },
+    "video_clip_etl_canonical": {
+      "modality": "video",
+      "task": "video_clip_etl_canonical",
+      "engines": ["daft_ray", "datajuicer_native"],
+      "status": "canonical_media_core",
+      "matrix_note": "Canonical Lance migration task: Daft reads msrvtt_video.lance; DJ reads the same-source JSONL mirror."
+    },
+    "text_corpus_minhash_dedup": {
+      "modality": "text",
+      "task": "text_corpus_minhash_dedup",
+      "engines": ["daft_ray"],
+      "status": "implementation_divergent",
+      "matrix_note": "Daft passes on both machines; DJ path is partial/divergent. Do not use as Daft-vs-DJ fair comparison."
+    },
+    "pipeline_text_fineweb_minhash_lsh": {
+      "modality": "text",
+      "task": "pipeline_text_fineweb_minhash_lsh",
+      "engines": ["daft_ray", "datajuicer_native"],
+      "status": "implementation_divergent",
+      "matrix_note": "Frozen text_neardup_s0 expected-ID fixture. Daft native MinHash and DJ hash families differ; each engine must pass its own expected-ID golden before a fair_e2e timing comparison."
+    },
+    "image_coco_audit": {
+      "modality": "image",
+      "task": "image_coco_audit",
+      "engines": ["daft_ray"],
+      "status": "daft_closed_dj_not_in_scope_yet",
+      "matrix_note": "Daft passes on both machines; DJ-native not included in current matrix."
+    },
+    "video_scene_split_etl": {
+      "modality": "video",
+      "task": "video_scene_split_etl",
+      "engines": ["daft_ray"],
+      "status": "daft_closed_dj_not_in_scope_yet",
+      "matrix_note": "Daft passes on both machines; decide DJ expansion only after video_clip_etl remains stable."
+    },
+    "video_vectorize_cpu": {
+      "modality": "video",
+      "task": "video_vectorize_cpu",
+      "engines": ["daft_ray"],
+      "status": "daft_closed_dj_not_in_scope_yet",
+      "matrix_note": "Daft passes on both machines; media DJ-native scope not frozen."
+    },
+    "pipeline_text_vectorize_full_min": {
+      "modality": "text",
+      "task": "pipeline_text_vectorize_full_min",
+      "engines": ["daft_ray"],
+      "status": "daft_only",
+      "matrix_note": "BGE/vectorize has no DJ-native equivalent chain."
+    },
+    "pipeline_video_full_min": {
+      "modality": "video",
+      "task": "pipeline_video_full_min",
+      "engines": ["daft_ray"],
+      "status": "daft_only",
+      "matrix_note": "Includes GPU/model stubs; do not use for CPU performance conclusions."
+    },
+    "pipeline_image_full_min": {
+      "modality": "image",
+      "task": "pipeline_image_full_min",
+      "engines": ["daft_ray"],
+      "status": "daft_only",
+      "matrix_note": "CLIP/VLM stubs are out of CPU benchmark scope."
+    },
+    "text_anti_join_test": {
+      "modality": "structured",
+      "task": "text_anti_join_test",
+      "engines": ["daft_ray"],
+      "status": "daft_only",
+      "matrix_note": "Structured Daft-only operator validation."
+    },
+    "pipeline_pdf_full_min": {
+      "modality": "pdf",
+      "task": "pipeline_pdf_full_min",
+      "engines": ["daft_ray"],
+      "status": "daft_only",
+      "matrix_note": "P2 real operators pass on daft_ray; DJ-native schema/official ops not included."
+    },
+    "pipeline_ad_nuscenes_min": {
+      "modality": "ad",
+      "task": "pipeline_ad_nuscenes_min",
+      "engines": ["daft_ray"],
+      "status": "daft_only",
+      "matrix_note": "P3 real nuScenes operators pass on daft_ray; DJ-native not applicable now."
+    }
+  }
+}
