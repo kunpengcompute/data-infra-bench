@@ -15,10 +15,10 @@
 
 | 项 | `xarch` | `xdj` |
 |---|---|---|
-| Python | 3.10.20 | 3.10.20 |
+| Python | 3.11.18 | 3.10.20 |
 | Daft | 0.7.2 | 0.7.2 |
-| Ray | 2.55.1 | 2.55.1 |
-| Lance（`pylance`） | 7.0.0 | 7.0.0 |
+| Ray | 2.48.0 | 2.55.1 |
+| Lance（`pylance`） | 8.0.1 | 7.0.0 |
 | PyArrow | 22.0.0 | 22.0.0 |
 | NumPy | 1.26.4 | 1.26.4 |
 | Data-Juicer | 1.5.2 | 1.5.2 |
@@ -26,7 +26,7 @@
 | FFmpeg | 8.1.1 | 6.1.2 |
 | torch / torchcodec | 2.12.0 / 0.14.0 | 2.12.0 / 0.14.0 |
 
-两个环境的 PyAV 与 FFmpeg 版本由各自依赖闭包决定，不得强行统一。
+两个环境的 PyAV 与 FFmpeg 版本由各自依赖闭包决定，不得强行统一。当前`xarch`已升级，`xdj`保留旧环境锁定记录；不要把Python3.11的依赖清单直接安装到DJ的Python3.10环境。
 
 ## 2. 目录与环境变量
 
@@ -70,7 +70,7 @@ SRC=xarch DST=xdj FORCE_RECREATE=1 bash scripts/env/setup_dj_av11_env.sh
 
 | 脚本 | 行为 |
 |---|---|
-| `rebuild_xarch.sh` | 创建 Python 3.10.20 环境，按锁定版本安装 Daft/Ray/Lance/DJ 适配包/媒体/PDF/向量化依赖与 conda-forge 系统工具，并自检核心版本 |
+| `rebuild_xarch.sh` | 创建 Python 3.11.18 环境，按锁定版本安装 Daft/Ray/Lance/DJ 适配包/媒体/PDF/向量化依赖与 conda-forge 系统工具，并自检核心版本 |
 | `setup_dj_av11_env.sh` | 以 `xarch` 的包版本为基础创建 `xdj`，替换为 `av=11.0.0` 与对应 FFmpeg，应用 DJ 音频的 torchcodec 版本补丁，并做导入自检 |
 
 ### 3.4 方式二：uv 与锁文件
@@ -80,7 +80,7 @@ SRC=xarch DST=xdj FORCE_RECREATE=1 bash scripts/env/setup_dj_av11_env.sh
 ```bash
 python -m pip install --upgrade uv
 
-conda create -n xarch -c conda-forge -y python=3.10 pip
+conda create -n xarch -c conda-forge -y python=3.11 pip
 conda activate xarch
 UV_PROJECT_ENVIRONMENT=.venv-xarch uv sync --locked --python "$(command -v python)" \
   --extra xarch --extra daft-vector --extra dev

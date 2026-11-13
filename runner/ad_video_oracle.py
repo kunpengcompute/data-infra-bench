@@ -43,8 +43,10 @@ class IndependentOracle:
     """从请求清单 + 冻结的 frames/streams 表独立算出每个有序目标的期望结果。"""
 
     def __init__(self, frames_uri: str | Path, streams_uri: str | Path, requests: Iterable[Mapping[str, Any]],
-                 stream_root: str | Path | None = None):
+                 stream_root: str | Path | None = None, output_size: tuple[int, int] | None = None):
+        """output_size=(宽, 高) 时，期望像素先经与被测路线同一个 resize_rgb 缩放再算 sha（公共缩放合同）。"""
         import lance
+        self.output_size = output_size
         self.requests = [dict(r) for r in requests]
         self.stream_root = Path(stream_root) if stream_root is not None else default_stream_root(streams_uri)
         cols = ["stream_id", "frame_seq_id", "camera_id", "gop_id", "gop_start_offset", "gop_end_offset",
@@ -103,6 +105,29 @@ class IndependentOracle:
                          int(f["gop_end_offset"])))
         return sorted(out)
 
+    def expected_b2_decoded_frames(self) -> int:
+        """B2 的最少解码帧数：每个 (batch, stream, gop) 从关键帧解到组内最后一个目标帧。"""
+        first: dict[tuple[str, int], int] = {}   # GOP 首帧序号由帧表自己求，不用入湖派生的偏移列
+        for (sid, seq), f in self.frames.items():
+            k = (sid, int(f["gop_id"]))
+            first[k] = min(first.get(k, seq), seq)
+        last: dict[tuple[str, str, int], int] = {}
+        for e in self.expected:
+            if e["status"] == "ok":
+                gid = int(self.frames[(e["stream_id"], e["frame_seq_id"])]["gop_id"])
+                key = (e["batch_id"], e["stream_id"], gid)
+                last[key] = max(last.get(key, 0), int(e["frame_seq_id"]) - first[(e["stream_id"], gid)])
+        return sum(v + 1 for v in last.values())
+
+    def expected_seq_decoded_frames(self) -> int:
+        """SEQ（无帧索引）的解码帧数：每个 (batch, stream) 从第 0 帧解到组内最后一个目标帧。"""
+        last: dict[tuple[str, str], int] = {}
+        for e in self.expected:
+            if e["status"] == "ok":
+                key = (e["batch_id"], e["stream_id"])
+                last[key] = max(last.get(key, 0), int(e["frame_seq_id"]))
+        return sum(v + 1 for v in last.values())
+
     def expected_ranges(self) -> list[tuple[str, str, int, int, int]]:
         """(batch_id, stream_id, read_start, read_end, n_gops)：同批同流内首尾相接才合并，有间隔另起一段。"""
         by: dict[tuple[str, str], list[tuple[int, int]]] = defaultdict(list)
@@ -122,7 +147,8 @@ class IndependentOracle:
         return sorted(out)
 
     # ------------------------------------------------------------ 顺序完整解码
-    def _decode_stream(self, sid: str, keep: set[int] | None = None) -> tuple[dict[int, str], dict[int, Any], int]:
+    def _decode_stream(self, sid: str, keep: set[int] | None = None,
+                       sha_only: set[int] | None = None) -> tuple[dict[int, str], dict[int, Any], int]:
         import av
         path = stream_file(self.stream_root, self.streams[sid]["stream_key"])
         hashes: dict[int, str] = {}
@@ -135,6 +161,14 @@ class IndependentOracle:
             stream.codec_context.thread_count = 0
             for frame in container.decode(stream):
                 arr = frame.to_ndarray(format="rgb24")
+                if self.output_size is not None:
+                    # 公共缩放：只为被请求 / 被保留的帧缩放并算 sha（其余帧仍完整顺序解码，只是不缩放）
+                    want = sha_only if sha_only is not None else keep
+                    if want is not None and n not in want:
+                        n += 1
+                        continue
+                    from runner.ad_video_common import resize_rgb
+                    arr = resize_rgb(arr, *self.output_size)
                 hashes[n] = hashlib.sha256(arr.tobytes()).hexdigest()
                 if keep is not None and n in keep:
                     pixels[n] = arr
@@ -160,7 +194,7 @@ class IndependentOracle:
                 self.problems.append(f"流 {sid} 的 stream.bin 与 streams 表记录的字节数/sha256 不符")
             else:
                 check["file_ok"] = True
-                hashes, _, n = self._decode_stream(sid)
+                hashes, _, n = self._decode_stream(sid, sha_only=need[sid])
                 check["n_decoded"] = n
                 if n != int(st["n_frames"]):
                     self.problems.append(f"流 {sid} 顺序解码得到 {n} 帧，streams 表记 {st['n_frames']} 帧")

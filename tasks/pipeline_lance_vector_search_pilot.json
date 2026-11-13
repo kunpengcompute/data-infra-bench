@@ -1,0 +1,25 @@
+{
+  "task_id": "pipeline_lance_vector_search_pilot@v0",
+  "description": "Pilot（设计文档 §10 阶段 B）：同一 27 种语言按语言分层取 1000 万条，用于确定 num_partitions、筛除明显达不到 90% 召回的 PCA 维度、估算全量工作量。结果不作验收。",
+  "dataset": {
+    "langs": null,
+    "mode": "stratified",
+    "base_rows": 10000000,
+    "queries": 1000,
+    "seed": 20261110,
+    "rows_per_file": 1048576,
+    "data_storage_version": "2.1"
+  },
+  "num_partitions": 4096,
+  "_num_partitions_note": "Pilot 起点取 √N 量级（1000 万行约 3162，取 4096）；正式任务的值按 Pilot 结果确定后写入 pipeline_lance_vector_search.json",
+  "tiers": ["R1", "R2"],
+  "build_tier": "R1",
+  "build_repeats": 3,
+  "_build_repeats": "Pilot 至少 3 次独立构建，用于估计建索引波动与成本，再定正式次数",
+  "sweep_queries": 100,
+  "warmup_queries": 10,
+  "latency_cap_s": 10.0,
+  "build_timeout_s": 43200,
+  "query_timeout_s": 86400,
+  "truth_block_rows": 65536
+}

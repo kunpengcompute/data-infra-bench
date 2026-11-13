@@ -16,6 +16,18 @@ class ImageUnreadableError(ValueError):
     """图像无法读取/解码(文件缺失/路径错/非图片)——数据错误,与"尺寸超范围"区分,必须 raise。"""
 
 
+def _decode_binary_image(data, flags):
+    import cv2
+    import numpy as np
+
+    if not len(data):
+        raise ImageUnreadableError("cannot decode empty binary image")
+    try:
+        return cv2.imdecode(np.frombuffer(data, dtype=np.uint8), flags)
+    except cv2.error as exc:
+        raise ImageUnreadableError("cannot decode binary image") from exc
+
+
 def _read_image(path: str):
     try:
         import cv2
@@ -25,9 +37,13 @@ def _read_image(path: str):
     # cv2 自带线程池(不受 OMP/OPENBLAS env 控制)。bench 行级并行已由 Ray worker 提供,
     # cv2 内部多线程会嵌套超额订阅自旋 → 钉死单线程,per-core compute 口径才公平。
     cv2.setNumThreads(1)
-    img = cv2.imread(path, cv2.IMREAD_COLOR)
+    if isinstance(path, (bytes, bytearray, memoryview)):
+        img = _decode_binary_image(path, cv2.IMREAD_COLOR)
+    else:
+        img = cv2.imread(path, cv2.IMREAD_COLOR)
     if img is None:
-        raise ImageUnreadableError(f"cannot read/decode image: {path}")
+        source = "<binary image>" if isinstance(path, (bytes, bytearray, memoryview)) else path
+        raise ImageUnreadableError(f"cannot read/decode image: {source}")
     return img
 
 
@@ -90,6 +106,9 @@ def dj_image_size_ok(
     max_size=100_000_000,
 ) -> bool:
     """文件字节数过滤。**文件缺/不可读 → raise(loud fail)**;仅"读到但字节越界"才 return False。"""
+    if isinstance(path, (bytes, bytearray, memoryview)):
+        size = len(path)
+        return _size_to_bytes(min_size) <= size <= _size_to_bytes(max_size)
     if not path or not os.path.exists(path):
         raise ImageUnreadableError(f"image file not found: {path}")
     size = os.path.getsize(path)   # 其它 OSError(权限等)照抛,不吞
@@ -104,7 +123,10 @@ def image_dedup_key(path: str) -> str:
     """
     import cv2
     cv2.setNumThreads(1)
-    img = cv2.imread(path, cv2.IMREAD_GRAYSCALE)
+    if isinstance(path, (bytes, bytearray, memoryview)):
+        img = _decode_binary_image(path, cv2.IMREAD_GRAYSCALE)
+    else:
+        img = cv2.imread(path, cv2.IMREAD_GRAYSCALE)
     if img is None:
         raise ImageUnreadableError(f"cannot read/decode image for dedup: {path}")
     small = cv2.resize(img, (8, 8), interpolation=cv2.INTER_AREA)
@@ -120,6 +142,18 @@ def dj_image_blur(path: str, *, threshold: float = 0.0) -> str:
     gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
     _ = cv2.Laplacian(gray, cv2.CV_64F).var() >= float(threshold)
     return path
+
+
+def image_quality_record(source, *, threshold: float = 0.0) -> dict:
+    """Explicit metrics candidate; legacy blur mapper still returns the input unchanged."""
+    import cv2
+
+    img = _read_image(source)
+    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    score = float(cv2.Laplacian(gray, cv2.CV_64F).var())
+    return {"width": int(img.shape[1]), "height": int(img.shape[0]),
+            "blur_laplacian_variance": score, "blur_threshold": float(threshold),
+            "blur_pass": score >= float(threshold)}
 
 
 def dj_image_face_count_ok(

@@ -375,6 +375,26 @@ def test_dataloader_i_stage_is_driver_python_and_timed_separately(m2_run):
     assert task["timing"]["udf_lifecycle"].startswith("per_query_window_cold")
 
 
+def test_b2_decodes_only_up_to_last_target_in_gop(m2_run):
+    """B2 读整个 GOP，但只解到组内最后一个目标帧：解码帧数 = oracle 独立重算的最小值，少于整组全解。"""
+    rr = m2_run["m"]["run_result"]
+    pm, g = m2_run["m"]["path_metrics"]["b2"], rr["gates"]
+    assert g["gates"]["b2_decode_minimal"] is True
+    assert pm["decoded_frames"] == g["details"]["expected_b2_decoded_frames"]
+    assert pm["decoded_frames"] < pm["decoded_gops"] * 5      # 合成流 GOP=5：整组全解会更多
+
+
+def test_seq_path_decodes_from_stream_start_and_matches_oracle(formal_run, tmp_path):
+    """SEQ（无帧索引）对照：结果与 oracle 逐目标一致，解码帧数 = 从流起点到组内最后目标，不少于 B2。"""
+    m = _run_m2(formal_run, tmp_path / "seq", paths=("b2", "seq"))
+    rr, pm = m["run_result"], m["path_metrics"]
+    assert rr["gates"]["all_ok"], rr["gates"]
+    assert rr["gates"]["gates"]["seq_decode_from_start"] is True
+    assert pm["seq"]["decoded_frames"] == rr["gates"]["details"]["expected_seq_decoded_frames"]
+    assert pm["seq"]["decoded_frames"] >= pm["b2"]["decoded_frames"]   # 合成流太短，真实差距看 mini s10
+    assert _m2_golden(rr) == []
+
+
 def test_dataloader_tensor_layout(m2_run):
     """I：标准形状交付 [history, camera, H, W, 3] uint8 RGB24，相机按 CAMERAS 固定顺序。"""
     spec = m2_run["m"]["run_result"]["tensor_spec"]
@@ -443,7 +463,7 @@ def test_key_components_reject_path_like_ids():
 
 
 def test_ingest_rejects_path_like_clip_id_before_writing(synth, tmp_path):
-    """自由格式 clip_id 含路径分隔或 ..：在清空输出目录、写任何 stream.bin 之前拒绝。"""
+    """AD 自由格式 clip_id 含路径分隔或 ..：在清空输出目录、写任何 stream.bin 之前拒绝。"""
     bag_root = tmp_path / "bags"
     shutil.copytree(synth["bag_root"], bag_root)
     mpath = bag_root / "t1" / "bag_manifest.json"
@@ -628,3 +648,77 @@ def test_gop_coalesce_does_not_bridge_holes_or_batches(formal_run):
     _, _, adjacent = plan_requests(frames_uri, [req("b0", 0, 0), req("b0", 1, 5)])
     assert [(r["read_start"], r["read_end"], r["n_gops"]) for r in adjacent] == [
         (targets[0]["gop_start_offset"], targets[5]["gop_end_offset"], 2)]
+
+
+def test_media_engine_path_fails_closed_without_fork(monkeypatch):
+    """E 预检两道 fail-closed，在开源 Lance（xarch）与 media fork（xmedia）两种环境下都显式构造：
+    没有 read_frames_batch → 拒绝；有该方法但缺 media-reference 表 / 引擎参数 → 拒绝。"""
+    import lance
+    from runner.ad_video_gop_dataloader import MediaEnginePreflightError, media_engine_preflight
+    monkeypatch.delattr(lance.LanceDataset, "read_frames_batch", raising=False)
+    with pytest.raises(MediaEnginePreflightError, match="read_frames_batch"):
+        media_engine_preflight(None, None)
+    monkeypatch.undo()
+    if getattr(lance.LanceDataset, "read_frames_batch", None) is None:   # 开源 Lance：补一个占位方法
+        monkeypatch.setattr(lance.LanceDataset, "read_frames_batch", lambda self, *a, **k: None, raising=False)
+    with pytest.raises(MediaEnginePreflightError, match="--media-uri"):
+        media_engine_preflight(None, None)
+
+
+def _git_repo_with_two_commits(root: Path) -> tuple[str, str]:
+    def git(*args: str) -> str:
+        return subprocess.run(["git", "-C", str(root), *args], text=True, capture_output=True, check=True).stdout.strip()
+    root.mkdir()
+    git("init", "-q")
+    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "baseline")
+    baseline = git("rev-parse", "HEAD")
+    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "child")
+    return baseline, git("rev-parse", "HEAD")
+
+
+def test_media_engine_generation_requires_exact_baseline(tmp_path, monkeypatch):
+    import runner.ad_video_gop_dataloader as dl
+    baseline, child = _git_repo_with_two_commits(tmp_path / "fork")
+    monkeypatch.setattr(dl, "MEDIA_ENGINE_CURRENT_COMMIT", baseline)
+    assert dl.media_engine_generation(tmp_path / "fork", baseline) == "current"
+    assert dl.media_engine_generation(tmp_path / "fork", baseline[:8]) == "current"
+    # 包含基线的后代提交也不是正式基线
+    assert dl.media_engine_generation(tmp_path / "fork", child) == "legacy"
+    with pytest.raises(dl.MediaEnginePreflightError, match="解析不到提交"):
+        dl.media_engine_generation(tmp_path / "fork", "0" * 40)
+
+
+def test_media_build_stamp_rejects_engine_swapped_alone(tmp_path):
+    from runner.ad_video_gop_dataloader import MediaEnginePreflightError, verify_media_build_stamp
+    actual = {"fork_commit": "c" * 40, "python_extension_sha256": "e" * 64, "engine_sha256": "a" * 64}
+    stamp = tmp_path / "media_fork_build.json"
+    stamp.write_text(json.dumps({"source_rev": "c" * 40, "dirty": False, "python_extension_sha256": "e" * 64,
+                                 "engine_sha256": "a" * 64}), encoding="utf-8")
+    assert verify_media_build_stamp({"build_stamp_path": str(stamp)}, actual)["source_rev"] == "c" * 40
+    with pytest.raises(MediaEnginePreflightError, match="build_stamp_path"):
+        verify_media_build_stamp({}, actual)
+    # 新引擎 .so 换进旧构建：引擎 sha 与构建戳不符
+    with pytest.raises(MediaEnginePreflightError, match="只替换 .so"):
+        verify_media_build_stamp({"build_stamp_path": str(stamp)}, {**actual, "engine_sha256": "b" * 64})
+    # 构建戳来自另一个提交
+    with pytest.raises(MediaEnginePreflightError, match="source_rev"):
+        verify_media_build_stamp({"build_stamp_path": str(stamp)}, {**actual, "fork_commit": "d" * 40})
+
+
+def test_media_decoder_threads_must_match_on_both_routes():
+    from runner.ad_video_gop_dataloader import MediaEnginePreflightError, check_media_decoder_threads
+    assert check_media_decoder_threads(1, "current", None) is None
+    assert check_media_decoder_threads(4, "current", "4") == "4"
+    with pytest.raises(MediaEnginePreflightError, match="线程档不对等"):
+        check_media_decoder_threads(1, "current", "4")      # 只钉了引擎
+    with pytest.raises(MediaEnginePreflightError, match="线程档不对等"):
+        check_media_decoder_threads(4, "current", None)     # 只钉了 PyAV
+    with pytest.raises(MediaEnginePreflightError, match="只能跑默认档"):
+        check_media_decoder_threads(4, "legacy", "4")
+    assert check_media_decoder_threads(1, "legacy", None) is None
+
+
+def test_exec_config_thread_tier_bounds():
+    from runner.ad_video_gop_dataloader import ExecConfig
+    with pytest.raises(ValueError, match="64"):
+        ExecConfig(decode_threads=65).validate()

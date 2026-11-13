@@ -7,6 +7,10 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -328,3 +332,43 @@ def test_check_golden_pdf_deep_unreadable_fails():
               "parent_link_ok": {k: True for k in contract["parent_link_checks"]},
               "pdf_deep": {"readable": False}}
     assert any("5 表不可回读" in e for e in check_golden(contract, result))
+
+
+def test_ray_output_matches_serial(tmp_path):
+    pytest.importorskip("pdfplumber"); pytest.importorskip("lance"); pytest.importorskip("reportlab")
+    pytest.importorskip("daft"); pytest.importorskip("ray")
+    import lance
+    from reportlab.pdfgen import canvas
+
+    rows = [{"sample_id": "missing", "file_path": str(tmp_path / "nope.pdf")}]
+    for i in range(4):
+        path = tmp_path / f"doc{i}.pdf"
+        c = canvas.Canvas(str(path)); c.drawString(72, 720, f"document {i} body text"); c.save()
+        rows.append({"sample_id": f"doc{i}", "file_path": str(path)})
+
+    # Daft 同一进程只能设一次 runner，其他测试可能已经用过，所以 Ray 路径放到子进程。
+    script = """
+import json, sys
+import daft, ray
+from runner import two_layer_pdf as P
+rows, out = json.loads(sys.argv[1]), sys.argv[2]
+def embed(_text):
+    return [0.01] * 384
+ray.init(address="local", num_cpus=2, include_dashboard=False, ignore_reinit_error=True)
+daft.set_runner_ray()
+metrics = P.run_two_layer_pdf(rows, out, embedder=embed, enable_ocr=False, use_ray=True,
+                              object_partitions=3, udf_concurrency=2)
+print("RESULT " + json.dumps({"execution": metrics["execution"], "uris": metrics["lance_outputs"]}))
+"""
+    env = {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1])}
+    done = subprocess.run([sys.executable, "-c", script, json.dumps(rows), str(tmp_path / "ray")],
+                          capture_output=True, text=True, timeout=300, env=env)
+    assert done.returncode == 0, done.stderr[-2000:]
+    parallel = json.loads(next(l for l in done.stdout.splitlines() if l.startswith("RESULT "))[7:])
+
+    serial = P.run_two_layer_pdf(rows, str(tmp_path / "serial"), embedder=_emb, enable_ocr=False)
+    assert serial["execution"] == {"runner": "python"}
+    assert parallel["execution"] == {"runner": "daft_ray", "object_partitions": 3, "udf_concurrency": 2}
+    for table, uri in serial["lance_outputs"].items():
+        assert (lance.dataset(uri).to_table().to_pylist()
+                == lance.dataset(parallel["uris"][table]).to_table().to_pylist()), table

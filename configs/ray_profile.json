@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "system_env": {
+    "RAY_worker_register_timeout_seconds": "600",
+    "RAY_max_grpc_message_size": "1073741824",
+    "CUDA_VISIBLE_DEVICES": ""
+  },
+  "object_store": {"target_share": 0.6, "shm_share": 0.8},
+  "profiles": {
+    "smoke": {
+      "purpose": "冒烟与默认：核数取 task 声明值，内存走 Ray 默认"
+    },
+    "cross_arch": {
+      "purpose": "跨架构正式对比：两机资源完全相同，先定内存再算核：按 9654 的 723 GiB、Ray 95% 内存保护线约 687 GiB，取 1:8 且能被 8 个 NUMA 节点整除的最大值 80 核；每个 Ray 核绑定一个独立物理核；只占整机 21%，不考核整机负载",
+      "ray_cpus": 80,
+      "total_gb": 640,
+      "object_store_gb": 289,
+      "pin_physical_cores": true,
+      "min_reserved_gb": 64,
+      "load_target_pct": null,
+      "parallelism": {"ad_partitions": 80, "udf_actors_total": 80}
+    },
+    "machine_max": {
+      "purpose": "单机容量、稳定性、OOM 与整机负载考核：各机资源不同，不得用于跨架构性能结论",
+      "gb_per_core": 8,
+      "reserve_share": 0.1,
+      "load_target_pct": 50
+    }
+  }
+}

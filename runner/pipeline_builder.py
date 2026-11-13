@@ -26,6 +26,14 @@ from registry import (
     step_dj_ops,
 )
 from runner.native_expr import column_names
+from runner.output_observation import observe_dataframe
+from runner.op_source_policy import NATIVE_EXPR_IMPL, STUB_IMPL_MODULES
+
+# use_process 的 UDF 子进程需要能 import 产线代码（ops 等）：把仓库根目录追加进 PYTHONPATH，
+# 本模块被导入的进程之后起的子进程会继承它
+_REPO_ROOT = str(Path(__file__).resolve().parent.parent)
+if _REPO_ROOT not in os.environ.get("PYTHONPATH", "").split(os.pathsep):
+    os.environ["PYTHONPATH"] = os.pathsep.join(x for x in (os.environ.get("PYTHONPATH", ""), _REPO_ROOT) if x)
 from runner.probe_timing import (
     attribute_p1_layers,
     build_micro_sample_texts,
@@ -81,10 +89,11 @@ def _batch_mapper_udf_enabled() -> bool:
     return bool(_udf_parallel_opts())
 
 
-def _make_mapper_udf(fn):
+def _make_mapper_udf(fn, return_dtype: DataType | None = None):
     """将 Python mapper 函数包装为 Daft UDF（返回 string 列）。"""
+    return_dtype = DataType.string() if return_dtype is None else return_dtype
     if _batch_mapper_udf_enabled():
-        @daft.udf(return_dtype=DataType.string(), **_udf_parallel_opts())
+        @daft.udf(return_dtype=return_dtype, **_udf_parallel_opts())
         def udf(s):
             vals = s.to_pylist() if hasattr(s, "to_pylist") else list(s)
             if not vals:  # 空分区/空批 → 空列（同 _make_vector_mapper_udf 的防 0-series concat）
@@ -94,20 +103,92 @@ def _make_mapper_udf(fn):
 
         return udf
 
-    @daft.func(return_dtype=DataType.string())
+    @daft.func(return_dtype=return_dtype)
     def udf(s: str) -> str:
         return fn(s)
 
     return udf
 
 
-def _make_filter_udf(fn):
+# 默认在独立子进程里执行的 filter（模型 filter，绕开 Ray worker 的 GIL）；VOLC_PROCESS_UDF_OPS 可覆盖，设为空串则全部关闭
+_DEFAULT_PROCESS_UDF_OPS = "language_id_score_filter,perplexity_filter"
+
+
+def process_udf_ops() -> frozenset[str]:
+    """本次运行在独立子进程里执行的 filter 集合（VOLC_PROCESS_UDF_OPS；未设取默认，空串=全部关闭）。"""
+    raw = os.environ.get("VOLC_PROCESS_UDF_OPS", _DEFAULT_PROCESS_UDF_OPS)
+    return frozenset(x.strip() for x in raw.split(",") if x.strip())
+
+
+
+
+def callable_origin(fn: Any) -> dict[str, Any]:
+    """filter 实际实现的来源（剥掉 registry 的参数绑定 / functools.partial / __wrapped__），用于结果记录和桩检查。"""
+    base = fn
+    for _ in range(8):
+        inner = (getattr(base, "volc_bound_impl", None) or getattr(base, "func", None)
+                 or getattr(base, "__wrapped__", None))
+        if inner is None or inner is base:
+            break
+        base = inner
+    module = getattr(base, "__module__", None) or "?"
+    name = getattr(base, "__qualname__", None) or getattr(base, "__name__", None) or type(base).__name__
+    return {"impl": f"{module}.{name}", "is_stub": module in STUB_IMPL_MODULES}
+
+
+# DJ 官方文本 filter 缺省会找的英文模型文件名（DATA_JUICER_MODELS_CACHE 下）
+_TEXT_MODEL_FILES = ("lid.176.bin", "en.arpa.bin", "en.sp.model")
+_OFFICIAL_TEXT_IMPL_PREFIX = "ops.datajuicer_official_text_ops."
+
+
+def text_model_cache_candidates(filter_execution: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """用到 DJ 官方文本 filter 时，记录 driver 上缓存目录里候选模型文件的真实路径、大小和头尾各 1 MiB 的
+    sha256（不读全文件）。
+
+    **仅为诊断信息，不是"实际加载了哪个模型"的证据**：只扫描 driver 的 DATA_JUICER_MODELS_CACHE 下
+    三个固定英文文件名；worker 实际加载可能用其他语言、其他模型目录或 DJ 缺省缓存。不能据此判定两机模型一致。
+    """
+    if not any(str(r.get("impl", "")).startswith(_OFFICIAL_TEXT_IMPL_PREFIX) for r in filter_execution):
+        return None
+    import hashlib
+
+    cache = os.environ.get("DATA_JUICER_MODELS_CACHE", "").strip()
+    out: dict[str, Any] = {"evidence": "driver_cache_candidates_not_loaded_models",
+                           "models_cache": cache or None, "files": {}}
+    if not cache:
+        return out
+    for name in _TEXT_MODEL_FILES:
+        path = Path(cache) / name
+        if not path.is_file():
+            continue
+        size = path.stat().st_size
+        h = hashlib.sha256()
+        with open(path, "rb") as fh:
+            h.update(fh.read(1 << 20))
+            if size > (2 << 20):
+                fh.seek(size - (1 << 20))
+            h.update(fh.read(1 << 20))
+        out["files"][name] = {"realpath": str(path.resolve()), "bytes": size,
+                              "head_tail_sha256": h.hexdigest()}
+    return out
+
+
+def _make_filter_udf(fn, use_process: bool = False):
     """将 Python filter 包装为行式函数；全局 UDF concurrency 只作用于 mapper。
 
     2026-07-21 干净机复现：纯 mapper actor pool 正常，单 filter 或 filter-first 的
     `where(actor_udf)` 无首行挂起；mapper actor + 行式 filter 正常完成。故这里不再响应
     `VOLC_BATCH_MAPPER_UDF` / `VOLC_UDF_CONCURRENCY` / `VOLC_UDF_BATCH_SIZE`。
+
+    use_process=True 时仍是行式 daft.func（不走 actor，避开上述挂起），只是在独立子进程中执行。
     """
+    if use_process:
+        @daft.func(return_dtype=DataType.bool(), use_process=True)
+        def udf_p(s: str) -> bool:
+            return fn(s)
+
+        return udf_p
+
     @daft.func(return_dtype=DataType.bool())
     def udf(s: str) -> bool:
         return fn(s)
@@ -258,6 +339,67 @@ def _ray_resources() -> dict[str, Any] | None:
         return None
 
 
+def _init_ray_with_repo_path(addr: str) -> None:
+    """连接已有 Ray 集群时，用 job 级 runtime_env 把仓库根目录加进 worker 的 PYTHONPATH。
+
+    默认开启的 use_process 会让模型 filter 在 Daft 起的 Python 子进程里执行，子进程要能 import
+    产线代码（ops 等）；Ray worker 由 raylet 启动、不继承 driver 的环境，因此在这里统一下发。
+    """
+    import ray
+
+    if ray.is_initialized():
+        # 已有连接的 runtime_env 改不了：用到子进程 filter 时实测 worker 能否 import 产线代码
+        ensure_ray_workers_import_repo()
+        return
+    pp = os.pathsep.join(x for x in (os.environ.get("PYTHONPATH", ""), _REPO_ROOT) if x)
+    ray.init(address=addr, runtime_env={"env_vars": {"PYTHONPATH": pp}})
+
+
+_WORKER_IMPORT_PROBE = (
+    "import os, sys; import ops, runner; "
+    "root = os.path.realpath(sys.argv[1]) + os.sep; "
+    "bad = [m.__name__ for m in (ops, runner) "
+    "       if not any((os.path.realpath(x) + os.sep).startswith(root) for x in m.__path__)]; "
+    "sys.exit('imported from elsewhere: ' + ','.join(bad) if bad else 0)"
+)
+
+
+def _probe_worker_subprocess_import(timeout_s: float = 180.0) -> tuple[int, str]:
+    """在一个 Ray worker 里起 Python 子进程 import 产线代码，返回 (退出码, stderr 末尾)。
+
+    子进程只继承环境变量（不继承 worker 的 sys.path），与 Daft use_process 起的 UDF 子进程同路径。
+    """
+    import ray
+
+    @ray.remote(num_cpus=0)
+    def _probe(code: str, root: str) -> tuple[int, str]:
+        import subprocess
+        import sys
+
+        proc = subprocess.run([sys.executable, "-c", code, root], capture_output=True, text=True,
+                              timeout=timeout_s)
+        return proc.returncode, (proc.stderr or "")[-2000:]
+
+    return ray.get(_probe.remote(_WORKER_IMPORT_PROBE, _REPO_ROOT), timeout=timeout_s + 60)
+
+
+def ensure_ray_workers_import_repo() -> None:
+    """Ray 在本模块之外已初始化时调用：有子进程 filter 而 worker 子进程 import 不到产线代码就报错。
+
+    本模块自己 ray.init 时环境已下发（本地集群继承 driver 的 PYTHONPATH，连接已有集群走 runtime_env），
+    不需要这一步。VOLC_PROCESS_UDF_OPS 为空时不起 Ray 任务，直接返回。
+    """
+    if not process_udf_ops():
+        return
+    rc, err = _probe_worker_subprocess_import()
+    if rc != 0:
+        raise RuntimeError(
+            "Ray 在 pipeline_builder 之外已初始化，worker 起的子进程无法从本仓库 import 产线代码，"
+            f"子进程 filter（VOLC_PROCESS_UDF_OPS={sorted(process_udf_ops())}）会失败。"
+            f"请在 ray.init 的 runtime_env 里把 {_REPO_ROOT} 加进 PYTHONPATH，"
+            f"或设 VOLC_PROCESS_UDF_OPS= 关闭子进程 filter。probe rc={rc} stderr={err}")
+
+
 def init_daft_runner(cluster_profile: dict[str, Any] | None) -> tuple[str, float]:
     """
     初始化 Daft 执行后端（Ray 或 native）。
@@ -271,29 +413,34 @@ def init_daft_runner(cluster_profile: dict[str, Any] | None) -> tuple[str, float
         return "daft_native", time.perf_counter() - t0
     addr = profile.get("ray_address")
     if addr:
+        _init_ray_with_repo_path(addr)
         daft.set_runner_ray(address=addr)
     else:
         # Ray worker 是多进程模型。official_text_ops 会在 worker 中加载 fastText；
         # 若不限制 num_cpus，Ray 默认按全机 CPU 起 worker，容易把模型复制到几十个进程导致 OOM。
-        ray_num_cpus = profile.get("ray_num_cpus")
-        if ray_num_cpus:
+        from runner.ray_profile import effective_ray_cpus, ray_init_args
+
+        desired_cpus = effective_ray_cpus(profile.get("ray_num_cpus"))
+        if desired_cpus:
             try:
                 import ray
 
-                desired_cpus = int(ray_num_cpus)
                 if ray.is_initialized():
                     current_cpus = int(ray.cluster_resources().get("CPU", 0) or 0)
                     if current_cpus > desired_cpus:
                         ray.shutdown()
+                    else:
+                        # 沿用外部已起的 Ray：它的 worker 环境不受本模块控制，实测一次
+                        ensure_ray_workers_import_repo()
                 if not ray.is_initialized():
                     # address="local" 强制起独立本地集群：忽略 RAY_ADDRESS / 机器上已有的
                     # 外部 Ray 集群（否则 "connecting to an existing cluster, num_cpus must
                     # not be provided" 报错，且并行度不可控、破坏跨机公平）。
                     ray.init(
                         address="local",
-                        num_cpus=desired_cpus,
                         ignore_reinit_error=True,
                         include_dashboard=False,
+                        **ray_init_args(desired_cpus),
                     )
             except ImportError:
                 pass
@@ -381,6 +528,43 @@ def _official_media_ops_enabled(profile: dict[str, Any]) -> bool:
     return bool(profile.get("official_media_ops", False))
 
 
+def _operator_selection(profile):
+    """One selection policy for native-capable steps; other steps retain real UDFs."""
+    mode = profile.get("operator_mode", "auto")
+    if mode not in ("auto", "native", "udf"):
+        raise ValueError("operator_mode must be auto/native/udf")
+    overrides = dict(profile.get("operator_implementations") or {})
+    if any(v not in ("native", "udf") for v in overrides.values()):
+        raise ValueError("operator_implementations values must be native/udf")
+    unknown = set(overrides)-set(OPERATOR_CATALOG)
+    if unknown:
+        raise ValueError(f"Unknown operator implementations: {sorted(unknown)}")
+    native = _native_expressions_enabled(profile) if mode == "auto" else mode == "native"
+    length = _native_length_filter_enabled(profile) if mode == "auto" else native
+    return native, length, overrides
+
+
+def _native_route(step, df, *, official_text_ops=False):
+    op = step_dj_ops(step)
+    params = step.get("params") or {}
+    if op in _NATIVE_REGEX_MAPPERS or op in _NATIVE_CHAR_MAP_MAPPERS:
+        if params:
+            return None  # never ignore explicitly supplied UDF parameters
+        if official_text_ops:
+            from ops.text_alignment_candidate import native_replace_steps
+            if native_replace_steps(op, params) is not None:
+                return "dj_equivalent_native_expression"
+        return "native_text_expression"
+    if op in ("text_length_filter", "words_num_filter", "download_file_mapper",
+              "image_shape_filter", "image_aspect_ratio_filter"):
+        return "daft_native_expression"
+    if op == "image_size_filter" and "bytes" in column_names(df):
+        return "native_metadata_size_filter"
+    if _native_frame_extraction_supported(step):
+        return "daft_read_video_frames"
+    return None
+
+
 def _write_lance_in_elapsed(profile: dict[str, Any]) -> bool:
     """fair_e2e/scale 默认不把末尾 write_lance 写盘计入公平 elapsed。
 
@@ -418,7 +602,10 @@ def _native_regex_replace_expr(field: str, pattern: str, repl: str):
       3. col(x).str.regexp_replace(pattern, repl)     — 命名空间变体
     捕获 AttributeError/TypeError 逐个回退；全不可用才 loud 抛错（记为 task failed）。
     """
-    expr = col(field)
+    return _native_regex_replace_expr_from_value(col(field), pattern, repl)
+
+
+def _native_regex_replace_expr_from_value(expr, pattern: str, repl: str):
     attempts: list[str] = []
 
     def _try(desc: str, thunk):
@@ -735,12 +922,38 @@ def _apply_execution_group(
     group_idx: int = 0,
     eager_barriers: list[dict[str, Any]] | None = None,
     id_field: str | None = None,
+    filter_execution: list[dict[str, Any]] | None = None,
+    operator_implementations: dict[str, str] | None = None,
+    operator_execution: list[dict[str, Any]] | None = None,
 ) -> tuple[daft.DataFrame, str]:
     """对单个执行组应用变换，返回更新后的 DataFrame 与当前文本列名。
 
     eager_barriers：组内若有算子在构建计划时就提前物化（如原生 MinHash-LSH），把它的分段计时
     追加到这里，调用方据此计入总耗时（否则 materialize_policy=end 会把这段时间漏掉）。
     """
+    if group_kind != "fused_mappers":
+        op = step_dj_ops(steps[0])
+        selected = (operator_implementations or {}).get(op)
+        if selected is not None:
+            native_expressions = selected == "native"
+            if op == "text_length_filter":
+                native_length_filter = native_expressions
+    if operator_execution is not None:
+        for step in steps:
+            op = step_dj_ops(step)
+            requested = native_expressions or (native_length_filter and op == "text_length_filter")
+            route = _native_route(step, df, official_text_ops=official_text_ops) if requested else None
+            if group_kind in ("deduplicator", "structural", "join"):
+                route = "dataflow"  # algorithm-specific path; not controlled by expression switch
+            item = {"order": len(operator_execution), "dj_ops": op,
+                    "requested": "native" if requested else "udf",
+                    "implementation": route or "python_udf",
+                    "native_fallback": bool(requested and route is None)}
+            if route == "native_text_expression":
+                item["comparison_semantics"] = "legacy_rules; DJ equivalence not asserted"
+            if requested and route is None:
+                item["fallback_reason"] = "no supported native route for this operator/parameters/input schema"
+            operator_execution.append(item)
     if group_kind == "fused_mappers":
         # params-aware 融合：逐 step 解析（含 params），合成单个 UDF，减少 Ray stage
         fns = [
@@ -786,6 +999,16 @@ def _apply_execution_group(
 
     step = steps[0]
     dj_ops = step_dj_ops(step)
+    native_filter = (
+        ((native_length_filter or native_expressions) and dj_ops == "text_length_filter")
+        or (native_expressions and dj_ops in ("words_num_filter", "image_shape_filter",
+                                              "image_aspect_ratio_filter"))
+        or (native_expressions and dj_ops == "image_size_filter" and "bytes" in column_names(df))
+    )
+    if native_filter and filter_execution is not None:
+        filter_execution.append({"order": group_idx, "dj_ops": dj_ops, "mode": "native_expr",
+                                 "params": dict(step.get("params") or {}),
+                                 "impl": NATIVE_EXPR_IMPL, "is_stub": False})
     if (native_length_filter or native_expressions) and dj_ops == "text_length_filter":
         df = _apply_native_text_length_filter(df, current_field, step.get("params"))
         return df, current_field
@@ -801,6 +1024,8 @@ def _apply_execution_group(
         df = _apply_native_image_aspect_filter(
             df, current_field, step.get("params"), blob=_field_is_binary(df, current_field))
         return df, current_field
+    if native_expressions and dj_ops == "image_size_filter" and "bytes" in column_names(df):
+        return _apply_native_image_size_filter(df, step.get("params")), current_field
     return _apply_single_step(
         df,
         current_field,
@@ -809,6 +1034,7 @@ def _apply_execution_group(
         official_text_ops=official_text_ops,
         official_media_ops=official_media_ops,
         seq=group_idx,
+        filter_execution=filter_execution,
     )
 
 
@@ -1076,11 +1302,13 @@ def _apply_single_step(
     official_text_ops: bool = False,
     official_media_ops: bool = False,
     seq: int = 0,
+    filter_execution: list[dict[str, Any]] | None = None,
 ) -> tuple[daft.DataFrame, str]:
     """对 pipeline 中单步算子应用 mapper（with_column）或 filter（with_column + where）。
 
     seq 用于保证同一 dj_ops 在 pipeline 中多次出现时（如音频链 3 次 audio_ffmpeg_wrapped）
     生成的中间列名唯一，避免 with_column 同名列相互覆盖。
+    filter_execution：给了就追加每个 filter 的实际执行方式与实现来源，写进结果供复核。
     """
     dj_ops = step_dj_ops(step)
     meta = OPERATOR_CATALOG[dj_ops]
@@ -1097,9 +1325,18 @@ def _apply_single_step(
             out_field = f"_{dj_ops}_{seq}_out"
             df = df.with_column(out_field, _make_vector_mapper_udf(vec_fn)(col(current_field)))
             return df, out_field
-        if native_expressions and dj_ops in _NATIVE_REGEX_MAPPERS:
+        if native_expressions and official_text_ops and not params:
+            from ops.text_alignment_candidate import native_replace_steps
+            replacements = native_replace_steps(dj_ops, params)
+            if replacements is not None:
+                expr = col(current_field)
+                for pattern, replacement in replacements:
+                    expr = _native_regex_replace_expr_from_value(expr, pattern, replacement)
+                out_field = f"_{dj_ops}_{seq}_native_out"
+                return df.with_column(out_field, expr), out_field
+        if native_expressions and not params and dj_ops in _NATIVE_REGEX_MAPPERS:
             return _apply_native_regex_mapper(df, current_field, dj_ops, seq=seq)
-        if native_expressions and dj_ops in _NATIVE_CHAR_MAP_MAPPERS:
+        if native_expressions and not params and dj_ops in _NATIVE_CHAR_MAP_MAPPERS:
             return _apply_native_char_map_mapper(df, current_field, dj_ops, seq=seq)
         mapper_fn = resolve_mapper_fn(
             dj_ops,
@@ -1108,7 +1345,9 @@ def _apply_single_step(
             use_official_media_ops=official_media_ops,
         )
         out_field = f"_{dj_ops}_{seq}_out"
-        df = df.with_column(out_field, _make_mapper_udf(mapper_fn)(col(current_field)))
+        # Native download produces bytes; the blur passthrough must retain Binary.
+        dtype = DataType.binary() if dj_ops == "image_blur_mapper" and _field_is_binary(df, current_field) else None
+        df = df.with_column(out_field, _make_mapper_udf(mapper_fn, dtype)(col(current_field)))
         return df, out_field
     if meta.category == "filter":
         filter_fn = resolve_filter_fn(
@@ -1118,7 +1357,13 @@ def _apply_single_step(
             use_official_media_ops=official_media_ops,
         )
         flag_field = f"_{dj_ops}_{seq}_ok"
-        df = df.with_column(flag_field, _make_filter_udf(filter_fn)(col(current_field)))
+        use_proc = dj_ops in process_udf_ops()
+        if filter_execution is not None:
+            filter_execution.append({"order": seq, "dj_ops": dj_ops,
+                                     "mode": "use_process" if use_proc else "row",
+                                     "params": dict(step.get("params") or {}),
+                                     **callable_origin(filter_fn)})
+        df = df.with_column(flag_field, _make_filter_udf(filter_fn, use_process=use_proc)(col(current_field)))
         df = df.where(col(flag_field))
         return df, current_field
     raise NotImplementedError(f"Unsupported category: {meta.category}")
@@ -1199,20 +1444,23 @@ def run_daft_text_pipeline(
     id_field = resolved_input.get("id_field")
     # fuse_mappers：True 时将连续 mapper 合并为单一 fused UDF，减少调度开销
     fuse_mappers = _fuse_mappers_enabled(profile)
-    native_length_filter = _native_length_filter_enabled(profile)
+    native_expressions, native_length_filter, operator_implementations = _operator_selection(profile)
     # native_expressions：把正则类 mapper 改为 Daft 原生 str.replace；与 mapper 融合互斥
-    native_expressions = _native_expressions_enabled(profile)
     official_text_ops = _official_text_ops_enabled(profile)
     official_media_ops = _official_media_ops_enabled(profile)
     # native_expressions 与融合互斥（前者把 mapper 换成 Daft 原生表达式，没有 Python UDF 可融）
-    if native_expressions:
+    if native_expressions or operator_implementations:
         fuse_mappers = False
     # official_* **不再全局关融合**：改为在 _pipeline_execution_groups 里把「确有官方实现的
     # mapper」单独成组当边界，其余连续 mapper 继续融合（2026-07-20；旧的全局关过宽——
     # OFFICIAL_TEXT_MAPPERS 覆盖极少，文本链多数 mapper 会回退 stand-in 却被整条禁用）。
-    if official_text_ops or official_media_ops:
-        native_expressions = False
+    # official_* selects only residual UDF implementations. It must not cancel
+    # an explicitly requested native expression on another step.
     timing_profile = build_timing_profile(profile)
+    selection = {"mode": profile.get("operator_mode", "auto"),
+                 "native_expressions_requested": native_expressions,
+                 "operator_implementations": operator_implementations}
+    timing_profile["operator_selection"] = selection
     if end_materialize:
         timing_profile["materialize_policy"] = "end"
         timing_profile["end_materialize"] = True
@@ -1255,7 +1503,11 @@ def run_daft_text_pipeline(
         t0 = time.perf_counter()
         df = daft.read_lance(str(lance_path))
         read_plan_s = time.perf_counter() - t0
-        df = df.select(field, *([id_field] if id_field else []))
+        selected_fields = [field] + ([id_field] if id_field and id_field != field else [])
+        # Native size filtering consumes canonical byte-count metadata.
+        if "bytes" in column_names(df) and "bytes" not in selected_fields:
+            selected_fields.append("bytes")
+        df = df.select(*selected_fields)
         input_rows = total_rows or int(resolved_input.get("rows") or 0)
         # golden 快速档：VOLC_INPUT_ROW_CAP 限制 lance 输入行数。golden 验产物契约(维度/parent/
         # 指纹/行数>0)，代表性样本足够；scale 规模证据由 freeze 单独读全量 fixture，不受此影响
@@ -1339,6 +1591,8 @@ def run_daft_text_pipeline(
     timeline_t0 = time.perf_counter()
     timeline_t0_epoch = time.time()
     eager_barriers: list[dict[str, Any]] = []
+    filter_execution: list[dict[str, Any]] = []
+    operator_execution: list[dict[str, Any]] = []
 
     for group_idx, (group_kind, steps) in enumerate(execution_groups):
         n_eager_before = len(eager_barriers)
@@ -1354,6 +1608,9 @@ def run_daft_text_pipeline(
             group_idx=group_idx,
             eager_barriers=eager_barriers,
             id_field=id_field,
+            filter_execution=filter_execution,
+            operator_implementations=operator_implementations,
+            operator_execution=operator_execution,
         )
         group_eager = eager_barriers[n_eager_before:]
         group_eager_s = sum(x["eager_total_s"] for x in group_eager)
@@ -1454,6 +1711,10 @@ def run_daft_text_pipeline(
 
     # --- 阶段 4：最终物化，得到 output_rows ---
     run_outputs: dict[str, dict[str, Any]] = {}
+    output_observation = None
+    sample_limit = int(profile.get("output_sample_limit", 16))
+    if sample_limit < 0:
+        raise ValueError("output_sample_limit must be nonnegative")
     if sink_step is not None and include_write_lance:
         # write_lance 入湖 sink：把清洗后 df 写回 Lance，finalize_s = 入湖写代价。
         # output_rows 由回读 Lance 得到（同时验证写成功）。
@@ -1470,6 +1731,11 @@ def run_daft_text_pipeline(
         finalize_s = time.perf_counter() - t0
         output_rows = daft.read_lance(uri).count_rows()
         run_outputs["main"] = _lance_run_output(uri, output_rows, engine="daft_ray")
+        # Sink already computed every value. Preview only, outside write timing;
+        # no second full data scan and no equality requirement.
+        output_observation = observe_dataframe(daft.read_lance(uri).limit(sample_limit), sample_limit=sample_limit)
+        output_observation.update(statistics_scope="preview_only", preview_rows=output_observation["rows"],
+                                  rows=output_rows, materialization="write_lance")
         # finalize_s 即「入湖写代价」，与非 sink 路径的 select+count finalize 同位，
         # 让 total_elapsed / timing_breakdown 现有逻辑一致处理（不另记 operator_timings，
         # 否则 per_op 模式会与末尾 + finalize_s 重复计）。
@@ -1481,8 +1747,10 @@ def run_daft_text_pipeline(
         # fair_e2e/scale 对称口径：DJ native 默认 skip_export=True，不写输出文件；
         # Daft 也不把 write_lance sink 写盘计入公平 elapsed，只用 count_rows 触发同一条算子链。
         uri, mode, out_field = _resolve_sink_uri(sink_step, current_field)
-        df = df.select(col(current_field).alias(out_field))
-        output_rows, finalize_s = time_materialize_count(lambda: df.count_rows())
+        df = df.select(col(current_field).alias(out_field),
+                       *([col(id_field)] if id_field and id_field != current_field and id_field in column_names(df) else []))
+        output_observation = observe_dataframe(df, sample_limit=sample_limit)
+        output_rows, finalize_s = output_observation["rows"], output_observation["elapsed_s"]
         api_timings["daft"]["select_and_materialize_s"] = finalize_s
         api_timings["daft"]["write_lance_s"] = 0.0
         api_timings["daft"]["write_lance_skipped_for_fair_e2e"] = True
@@ -1490,8 +1758,10 @@ def run_daft_text_pipeline(
         api_timings["lance"]["write_mode"] = mode
         api_timings["lance"]["write_policy"] = "skipped_for_fair_e2e"
     else:
-        df = df.select(current_field)
-        output_rows, finalize_s = time_materialize_count(lambda: df.count_rows())
+        df = df.select(current_field,
+                       *([id_field] if id_field and id_field != current_field and id_field in column_names(df) else []))
+        output_observation = observe_dataframe(df, sample_limit=sample_limit)
+        output_rows, finalize_s = output_observation["rows"], output_observation["elapsed_s"]
         api_timings["daft"]["select_and_materialize_s"] = finalize_s
 
     # --- 阶段 5：汇总总耗时与 timing_breakdown ---
@@ -1511,9 +1781,16 @@ def run_daft_text_pipeline(
         "elapsed_s": total_elapsed,
         "input_rows": input_rows,
         "output_rows": output_rows,
+        "output_observation": output_observation,
+        "operator_execution": operator_execution,
+        "operator_selection": selection,
         "pipeline_ops": [step_dj_ops(s) for s in pipeline],
         "impl": (
-            "official-dj-udf"
+            "per-operator-selection"
+            if operator_implementations
+            else "native-expr-with-official-udf"
+            if native_expressions and (official_text_ops or official_media_ops)
+            else "official-dj-udf"
             if official_text_ops or official_media_ops
             else "stand-in-native-expr"
             if native_expressions
@@ -1535,6 +1812,13 @@ def run_daft_text_pipeline(
     }
     if eager_barriers:
         metrics["eager_barriers"] = [_public_eager_stats(x) for x in eager_barriers]
+    if filter_execution:
+        # 每个 filter 实际怎么跑、用的哪个实现；正式结果据此拒绝桩实现（golden 检查）
+        metrics["filter_execution"] = filter_execution
+        metrics["process_udf_ops"] = sorted(process_udf_ops())
+        models = text_model_cache_candidates(filter_execution)
+        if models is not None:
+            metrics["text_model_cache_candidates"] = models   # 诊断用，不代表实际加载的模型
     if run_outputs:
         metrics["run_outputs"] = run_outputs
     if fuse_mappers or native_length_filter or native_expressions or official_text_ops or official_media_ops:

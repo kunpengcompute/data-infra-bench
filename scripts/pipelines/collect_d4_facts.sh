@@ -25,7 +25,7 @@ if [[ -z "${PY:-}" ]]; then
   PY="$(PY="" bash "$REPO/scripts/env/resolve_py.sh" || true)"
 fi
 if [[ -z "${PY:-}" ]] || ! _py_usable "$PY"; then
-  echo "[D4][FATAL] 解析不到完整对齐 x86 的 xarch(daft 0.7.2/lance 7.0.0/pyarrow 22.0.0/av 17.1.0)。" >&2
+  echo "[D4][FATAL] 解析不到完整对齐 x86 的 xarch(daft 0.7.2/lance 8.0.1/pyarrow 22.0.0/av 17.1.0)。" >&2
   echo "[D4][FATAL] 建/修同名 xarch：conda deactivate && FORCE_RECREATE=1 bash scripts/env/rebuild_xarch.sh" >&2
   exit 2
 fi

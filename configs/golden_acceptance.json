@@ -157,13 +157,16 @@
     },
     "pipeline_ad_hardcase_nuscenes": {
       "hardcase_output": true,
-      "required_fingerprints": ["input_fingerprint", "scene_scope_fingerprint", "sensor_manifest_fingerprint"],
+      "required_fingerprints": ["input_fingerprint", "scene_scope_fingerprint", "sensor_manifest_fingerprint", "camera_sweep_manifest_fingerprint"],
       "require_frozen_scope": true,
       "require_sensor_manifest_verified": true,
       "require_formal_sensor_freeze": true,
+      "require_camera_sweep_manifest_verified": true,
+      "require_formal_camera_sweep_freeze": true,
       "require_model_chain": true,
       "require_camera_frames": true,
       "require_frozen_image_inputs": true,
+      "required_image_scope": "all",
       "lidar_read_failure_code": "lidar_read_error",
       "embedding_dim": 384,
       "required_stages": ["a_read", "b_index", "c_associate", "d_quality", "e_geometry", "f_rules", "g_trend", "i_query",
@@ -234,6 +237,8 @@
       "camera_channel_enum": ["CAM_FRONT", "CAM_FRONT_RIGHT", "CAM_FRONT_LEFT", "CAM_BACK", "CAM_BACK_RIGHT", "CAM_BACK_LEFT"],
       "_note": "AD 多传感器危险场景挖掘 A–I(runner/ad_hardcase.py)：Lance/Daft/Ray/LAS 算子。本块验输入冻结(已提交分档 + 12 路关键帧 sensor manifest 复核且零缺失、rollup 已提交)/各阶段表列与枚举/B 唯一键/D 守恒/E 六路投影与点云覆盖/点云读失败路由/F 候选==按 params 重算/G 趋势/I 回归集/H-I 模型链与 384 维向量。几何数值正确性另由 scripts/validation/check_ad_hardcase_oracle.py 对 nuScenes devkit 比对。Core 外扩展链(deep_extension)。"
     },
+    "pipeline_ad_hardcase_core": {"hardcase_output": true, "required_fingerprints": ["input_fingerprint", "scene_scope_fingerprint", "sensor_manifest_fingerprint", "camera_sweep_manifest_fingerprint"], "require_frozen_scope": true, "require_sensor_manifest_verified": true, "require_formal_sensor_freeze": true, "require_camera_sweep_manifest_verified": true, "require_formal_camera_sweep_freeze": true, "require_model_chain": true, "require_camera_frames": true, "require_frozen_image_inputs": true, "required_image_scope": "all", "lidar_read_failure_code": "lidar_read_error", "embedding_dim": 384, "required_stages": ["a_read", "b_index", "c_associate", "d_quality", "e_geometry", "f_rules", "g_trend", "j_camera"], "model_stages": ["h_describe", "h_embed"], "sensor_index_output": "hc_sensor_index", "sensor_records_output": "hc_sensor_records", "sensor_failures_output": "hc_sensor_failures", "sample_context_output": "hc_sample_context", "object_frames_output": "hc_object_frames", "failures_output": "hc_failures", "projections_output": "hc_camera_projections", "lidar_support_output": "hc_lidar_support", "candidates_output": "hc_candidates", "trends_output": "hc_trends", "events_output": "hc_events", "descriptions_output": "hc_event_descriptions", "embeddings_output": "hc_event_embeddings", "camera_frames_output": "hc_camera_frames", "primary_output_hint": "hc_events", "required_columns": ["ann_token", "sample_token", "scene_token", "instance_token", "vru_class", "dist_m", "n_visible_cams", "visible_cams", "lidar_pts_in_box", "prev_dist_m", "approach_delta_m", "trend_status"], "hardcase_required_columns": {"hc_sensor_index": ["filename", "basename", "sample_token", "channel", "modality", "timestamp", "sample_data_token", "is_key_frame"], "hc_sensor_records": ["file_path", "rel_path", "ad_index_json", "index_status", "file_exists", "sample_data_token", "sample_token", "channel", "timestamp", "sensor_dt_ms", "sync_ok"], "hc_sensor_failures": ["file_path", "sample_data_token", "channel", "failure_code", "health_reason"], "hc_sample_context": ["sample_token", "lidar_sd_token", "ego_yaw_rate", "is_turning", "turn_direction", "ego_in_intersection", "n_intersection_hits"], "hc_object_frames": ["ann_token", "sample_token", "scene_token", "instance_token", "category_name", "vru_class", "quality_status", "lidar_sd_token", "dist_m", "bearing_deg", "is_turning", "ego_in_intersection", "n_visible_cams", "lidar_pts_in_box", "nearest_pt_range_m", "lidarseg_vru_pts_in_box"], "hc_failures": ["ann_token", "sample_token", "failure_code", "failure_detail"], "hc_camera_projections": ["ann_token", "cam_sd_token", "channel", "cam_file_exists", "visible", "in_front", "n_corners_in_image", "bbox_x0", "bbox_y0", "bbox_x1", "bbox_y1"], "hc_lidar_support": ["ann_token", "lidar_pts_in_box", "nearest_pt_range_m", "lidarseg_vru_pts_in_box", "lidar_n_points", "lidar_read_error"], "hc_candidates": ["ann_token", "vru_class", "dist_m", "n_visible_cams", "lidar_pts_in_box", "rule_near", "rule_visible", "rule_context"], "hc_trends": ["ann_token", "prev_dist_m", "approach_delta_m", "approach_rate_mps", "trend_status"], "hc_camera_frames": ["sample_data_token", "sample_token", "channel", "is_key_frame", "timestamp", "thumb", "image_ok", "thumb_bytes"]}, "hardcase_model_required_columns": {"hc_event_descriptions": ["ann_token", "description", "tag_night", "tag_rain", "tag_intersection", "tag_turning"], "hc_event_embeddings": ["ann_token", "description", "embedding"]}, "index_status_enum": ["indexed", "unmatched", "missing_file"], "sensor_failure_enum": ["missing_file", "unmatched", "missing_field", "bad_timestamp", "file_unhealthy", "sync_out_of_range", "duplicate_sample_data"], "quality_status_enum": ["ok", "incomplete_sample", "no_sensor_support"], "failure_code_enum": ["incomplete_sample", "no_sensor_support", "lidar_read_error"], "trend_status_enum": ["approaching", "not_approaching", "no_prev_sample", "no_prev_match"], "vru_class_enum": ["pedestrian", "cyclist"], "turn_direction_enum": ["left", "right", "straight", "unknown"], "camera_channel_enum": ["CAM_FRONT", "CAM_FRONT_RIGHT", "CAM_FRONT_LEFT", "CAM_BACK", "CAM_BACK_RIGHT", "CAM_BACK_LEFT"], "_note": "显式候选 pipeline_ad_hardcase_core@v1（A–H + J，不跑 I）：除 I 外与 v1 合同相同；另须证明未跑 I、未产出 I 表。只对新 ID 生效，v1 合同不变。formal 资格未批准。", "hardcase_skip_stage_i": true},
+    "pipeline_ad_hardcase_query": {"hardcase_query_output": true, "primary_output_hint": "hc_regression_clips", "required_query_gates": ["readable", "source_unchanged", "source_events_identity", "clips_ok", "checkpoint_covers_clips", "scene_stats_cover_scope"], "required_query_model_gates": ["query_results_ok", "index_on_copy"], "_note": "独立 I 候选 pipeline_ad_hardcase_query@v1：读 pipeline_ad_hardcase_core 产出；golden 从落盘表重算 query_gates（源表只读、回归集 ⊆ 事件且新 checkpoint 时覆盖全部事件、checkpoint ⊇ 回归集、场景统计覆盖范围、检索名次完整、索引建在副本上）。formal 资格未批准。"},
     "pipeline_ad_video_rosbag_ingest": {
       "video_ingest_output": "ad_video_frames",
       "required_fingerprints": [
@@ -343,6 +348,30 @@
       },
       "primary_output_hint": "ad_video_target_results",
       "lance_outputs": ["ad_video_requests", "ad_video_target_results", "ad_video_oracle", "ad_video_read_ranges"]
+    },
+    "pipeline_ad_video": {
+      "video_chain_output": true,
+      "video_chain_required_shapes": ["r1", "r2g"],
+      "video_chain_required_paths": ["b2", "e"],
+      "video_chain_required_gates": ["ray_runner", "ingest_formal", "dataloaders_formal", "required_shapes_present", "shape_labels_match", "required_paths_present", "frozen_input_complete", "dataloader_reads_this_ingest", "no_batch_limit", "generated_request_scope", "bag_rollup_current", "coverage_record_matches", "routes_same_requests", "routes_same_exec", "b_routes_open_source_lance", "e_route_current_engine", "routes_identical"],
+      "required_fingerprints": ["input_fingerprint", "bag_rollup_sha256", "frames_rollup_sha256", "streams_rollup_sha256", "stream_rollup_sha256"],
+      "primary_output_hint": "ad_video_frames",
+      "lance_outputs": ["ad_video_frames"],
+      "_note": "AD 视频处理作为一条 pipeline 验收：入湖与取帧各自 golden 重跑，取帧必须读这次入湖的冻结产物。正式运行统一用 Ray：入湖和取帧都须在 Ray 上执行（ray_runner），本地执行器只作开发调试。B2（PyAV，开源 Lance）与 E（Lance 动态库引擎）逐目标比对像素，两段耗时不相加。本任务是实验入口（tasks/pipeline_ad_video.json status）：B2 只作诊断，新主线 B1 / 引擎对照、构建段计时与 Ray 张量返回尚未实现，通过本合同不代表新主线完成。"
+    },
+    "pipeline_ad_hardcase_video": {
+      "hardcase_video_output": "ad_hcv_target_matrix",
+      "hardcase_video_required_gates": ["s2_same_source", "s1_a_to_i_golden", "s1_j_off", "s1_devkit_oracle", "s1_oracle_same_run", "s1_events_match_freeze", "request_freeze", "runs_formal", "runs_same_requests", "runs_same_input", "single_thread_tier", "timing_caliber_cold_e2e", "b_routes_open_source_lance", "e_route_current_engine", "required_routes_present", "routes_unique", "oracle_request_integrity", "oracle_recheck", "targets_match_oracle_all_routes", "routes_identical"],
+      "hardcase_video_required_paths": ["b1", "b2", "e", "seq"],
+      "hardcase_video_required_runners": ["native", "ray"],
+      "hardcase_video_b_lance_version": "8.0.1",
+      "s1_j_off": {"base": "pipeline_ad_hardcase_nuscenes", "drop_stages": ["j_camera"], "drop_required_columns": ["hc_camera_frames"], "drop_keys": ["require_camera_frames", "require_frozen_image_inputs", "required_image_scope", "require_camera_sweep_manifest_verified", "require_formal_camera_sweep_freeze", "camera_frames_output"], "drop_required_fingerprints": ["camera_sweep_manifest_fingerprint"], "note": "S1 原合同不改；联合产线关闭 J（VOLC_HC_IMAGE_SCOPE=none），A–I 按原合同去掉这些 J 项重跑，另要求 devkit oracle 通过且核的是同一次 S1"},
+      "required_fingerprints": ["input_fingerprint", "request_rollup_sha256", "hc_tokens_sha256", "frames_rollup_sha256", "streams_rollup_sha256", "stream_rollup_sha256"],
+      "hardcase_video_required_columns": {
+        "ad_hcv_target_matrix": ["run_label", "runner", "path", "batch_id", "slot", "requested_sample_token", "history_index", "camera_id", "stream_id", "frame_seq_id", "status", "failure_code", "rgb_sha256", "oracle_status", "oracle_rgb_sha256", "match"]
+      },
+      "primary_output_hint": "ad_hcv_target_matrix",
+      "lance_outputs": ["ad_hcv_target_matrix"]
     }
   }
 }

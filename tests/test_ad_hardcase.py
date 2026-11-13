@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -281,6 +282,18 @@ def _write_synthetic_nusc(root: Path, *, lidar_s4_missing: bool = True, drop_sd:
                                 "calibrated_sensor_token": "cs_RADAR_FRONT", "timestamp": 999_000,
                                 "fileformat": "pcd", "is_key_frame": True, "height": 0, "width": 0,
                                 "filename": "samples/RADAR_FRONT/s1.pcd", "prev": "", "next": ""})
+    # 相机 sweeps：范围内 s2 两路各一帧；范围外 s9 一帧（不得进清单）
+    for sd, s, ch, ts in (("sw_CAM_FRONT_s2", "s2", "CAM_FRONT", 1_300_000), ("sw_CAM_BACK_s2", "s2", "CAM_BACK", 1_300_000),
+                          ("sw_CAM_FRONT_s9", "s9", "CAM_FRONT", 900_000)):
+        fn = f"sweeps/{ch}/{sd}.jpg"
+        T["ego_pose"].append({"token": f"ep_{sd}", "timestamp": ts, "translation": [0, 0, 0], "rotation": IDQ})
+        T["sample_data"].append({"token": sd, "sample_token": s, "ego_pose_token": f"ep_{sd}",
+                                 "calibrated_sensor_token": f"cs_{ch}", "timestamp": ts, "fileformat": "jpg",
+                                 "is_key_frame": False, "height": 900, "width": 1600, "filename": fn,
+                                 "prev": "", "next": ""})
+        p = root / fn
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(JPEG)
     for name, rows in T.items():
         (meta / f"{name}.json").write_text(json.dumps(rows), encoding="utf-8")
     # map-expansion：原点附近一个路口多边形（自车 s1–s2 在内），远处一个非路口路段
@@ -302,8 +315,8 @@ def _synthetic_frozen(base: Path, *, complete: bool = False, commit_rollup: bool
     complete=True + commit_rollup=True：零缺失且 rollup 写进分档清单（正式口径）。
     """
     from runner.ad_hardcase import (
-        _names_sha256, build_sensor_manifest, resolve_scene_tokens, scope_sensor_files, sensor_manifest_paths,
-        sensor_rollup,
+        _names_sha256, build_sensor_manifest, camera_sweep_manifest_paths, resolve_scene_tokens,
+        scope_camera_sweep_files, scope_sensor_files, sensor_manifest_paths, sensor_rollup,
     )
     from scripts.data.build_nusc_tables_lance import build_tables, find_meta_dir
 
@@ -314,19 +327,24 @@ def _synthetic_frozen(base: Path, *, complete: bool = False, commit_rollup: bool
     tables = base / "tables" / "v1.0-test"
     build_tables(find_meta_dir(str(root)), tables, root / "maps" / "expansion")
     names = ["scene-0001"]
-    rows = build_sensor_manifest(str(root), scope_sensor_files(tables, resolve_scene_tokens(tables, names),
-                                                               HardcaseParams()))
+    tokens = resolve_scene_tokens(tables, names)
+    rows = build_sensor_manifest(str(root), scope_sensor_files(tables, tokens, HardcaseParams()))
     rollup = sensor_rollup(rows)
+    sweeps = build_sensor_manifest(str(root), scope_camera_sweep_files(tables, tokens))
+    sweeps_rollup = sensor_rollup(sweeps)
     cfg = base / "tiers.json"
     cfg.write_text(json.dumps({"datasets": {"v1.0-test": {"tiers": {"t1": {
         "names_sha256": _names_sha256(names), "sensor_rollup_sha256": rollup if commit_rollup else None,
+        "camera_sweeps_rollup_sha256": sweeps_rollup if commit_rollup else None,
         "scene_names": names}}}}}), encoding="utf-8")
     jpath, spath = sensor_manifest_paths(tables, "t1")
     jpath.parent.mkdir(parents=True)
-    jpath.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
     meta = json.loads((tables / "_manifest.json").read_text(encoding="utf-8"))
-    spath.write_text(json.dumps({"rollup_sha256": rollup, "names_sha256": _names_sha256(names),
-                                 "metadata_fingerprint": meta["fingerprint"]}), encoding="utf-8")
+    for (jp, sp), rs, ru in (((jpath, spath), rows, rollup),
+                             (camera_sweep_manifest_paths(tables, "t1"), sweeps, sweeps_rollup)):
+        jp.write_text("".join(json.dumps(r) + "\n" for r in rs), encoding="utf-8")
+        sp.write_text(json.dumps({"rollup_sha256": ru, "names_sha256": _names_sha256(names),
+                                  "metadata_fingerprint": meta["fingerprint"]}), encoding="utf-8")
     return root, tables, cfg
 
 
@@ -364,6 +382,66 @@ def test_sensor_manifest_detects_tamper(tmp_path):
     with pytest.raises(ValueError, match="metadata"):
         verify(f="other")
     assert _names_sha256(tier["names"]) == tier["names_sha256"]
+
+
+def test_camera_sweep_manifest_scope_and_tamper(tmp_path):
+    pytest.importorskip("lance")
+    from runner.ad_hardcase import (
+        camera_sweep_manifest_paths, load_tier, resolve_scene_tokens, scope_camera_sweep_files,
+        sensor_manifest_paths, verify_camera_sweep_manifest,
+    )
+
+    root, tables, cfg = _synthetic_frozen(tmp_path, complete=True, commit_rollup=True)
+    tier = load_tier(cfg, "v1.0-test", "t1")
+    toks = resolve_scene_tokens(tables, tier["names"])
+    fp = json.loads((tables / "_manifest.json").read_text(encoding="utf-8"))["fingerprint"]
+    # 只含范围内相机非关键帧：范围外 s9 的 sweep、关键帧都不在
+    assert scope_camera_sweep_files(tables, toks) == [("sweeps/CAM_BACK/sw_CAM_BACK_s2.jpg", "CAM_BACK"),
+                                                      ("sweeps/CAM_FRONT/sw_CAM_FRONT_s2.jpg", "CAM_FRONT")]
+    # 关键帧清单不受 sweeps 影响：A 阶段输入仍是 60 个文件
+    assert len(sensor_manifest_paths(tables, "t1")[0].read_text(encoding="utf-8").splitlines()) == 60
+
+    def verify(t=tier, f=fp):
+        return verify_camera_sweep_manifest(tables, str(root), t, toks, f)
+
+    v = verify()
+    assert v["verified"] and v["formal"] and v["n_files"] == 2 and v["n_missing"] == 0
+    with pytest.raises(ValueError, match="已提交"):
+        verify(t={**tier, "camera_sweeps_rollup_sha256": "0" * 64})
+    with pytest.raises(ValueError, match="metadata"):
+        verify(f="other")
+    sw = root / "sweeps/CAM_FRONT/sw_CAM_FRONT_s2.jpg"
+    orig = sw.read_bytes()
+    sw.write_bytes(orig[:-1] + bytes([orig[-1] ^ 1]))
+    with pytest.raises(ValueError, match="不符（sha）"):
+        verify()
+    sw.write_bytes(orig)
+    camera_sweep_manifest_paths(tables, "t1")[0].unlink()
+    with pytest.raises(FileNotFoundError, match="freeze_ad_hardcase_sensors"):
+        verify()
+
+
+def test_image_scope_all_requires_sweep_manifest(tmp_path):
+    pytest.importorskip("lance")
+    from runner.ad_hardcase import camera_sweep_manifest_paths
+
+    root, tables, cfg = _synthetic_frozen(tmp_path, complete=True, commit_rollup=True)
+    camera_sweep_manifest_paths(tables, "t1")[0].unlink()
+    with pytest.raises(FileNotFoundError, match="freeze_ad_hardcase_sensors"):
+        _run(tmp_path, complete=True, commit_rollup=True)
+
+
+def test_image_scope_none_ignores_sweep_manifest(tmp_path, monkeypatch):
+    pytest.importorskip("daft")
+    pytest.importorskip("lance")
+    from runner.ad_hardcase import camera_sweep_manifest_paths
+
+    _, tables, _ = _synthetic_frozen(tmp_path, complete=True, commit_rollup=True)
+    camera_sweep_manifest_paths(tables, "t1")[0].unlink()
+    monkeypatch.setenv("VOLC_HC_IMAGE_SCOPE", "none")
+    m = _run(tmp_path, complete=True, commit_rollup=True)
+    assert m["image_scope"] == "none" and not m.get("camera_sweep_manifest")
+    assert "hc_camera_frames" not in m["lance_outputs"]
 
 
 def test_missing_channel_metadata_fails_loud(tmp_path):
@@ -433,7 +511,7 @@ def _proj(m):
 def test_e2e_abcd_sensor_index_association_quality(hardcase_run):
     m = hardcase_run
     s = m["summary"]
-    assert s["n_manifest_rows"] == 60 and s["n_index_rows"] == s["scope_sample_data_rows"] == 60
+    assert s["n_manifest_rows"] == 60 and s["n_index_rows"] == s["scope_sample_data_rows"] == 62   # 60 关键帧 + 2 相机 sweeps
     assert s["index_status_breakdown"] == {"indexed": 59, "missing_file": 1}
     rec = _rows(m, "hc_sensor_records", "rel_path")
     assert rec["samples/RADAR_FRONT_LEFT/s1.pcd"]["sensor_dt_ms"] == pytest.approx(200.0)
@@ -530,9 +608,10 @@ def test_e2e_hi_vectorize_query_clips(hardcase_run):
     assert (st["n_candidates"], st["n_events"], st["n_intersection_events"], st["n_turning_events"]) == (6, 1, 1, 0)
     assert set(m["stage_metrics"]) == {"a_read", "b_index", "c_associate", "d_quality", "e_geometry", "f_rules",
                                        "g_trend", "h_describe", "h_embed", "i_query", "j_camera"}
-    assert m["image_scope"] == "keyframes"   # J 默认只解码冻结清单覆盖的关键帧
+    assert m["image_scope"] == "all"         # J 默认解码全部相机帧：30 关键帧 + 范围内 2 sweeps（范围外 s9 不算）
     s = m["summary"]
-    assert (s["n_camera_frames"], s["n_expected_camera_frames"], s["camera_frames_complete"]) == (30, 30, True)
+    assert (s["n_camera_frames"], s["n_expected_camera_frames"], s["camera_frames_complete"]) == (32, 32, True)
+    assert s["camera_sweeps_match_index"] and m["camera_sweep_manifest"]["n_files"] == 2
     assert s["n_image_failed"] == 1                                    # 坏 JPEG 不被静默吞掉
     cf = {r["sample_data_token"]: r for r in _rows(m, "hc_camera_frames", "sample_data_token").values()}
     assert cf["sd_CAM_BACK_LEFT_s3"]["image_ok"] is False and cf["sd_CAM_FRONT_s1"]["image_ok"] is True
@@ -553,7 +632,9 @@ def test_golden_rejects_diagnostic_freeze(hardcase_run):
     c = _contract()
     assert hardcase_run["sensor_manifest"]["formal"] is False
     errs = check_golden(c, extract_observed(hardcase_run["run_result"], c, root="/"))
-    assert len(errs) == 3 and any("1 个缺失文件" in e for e in errs) and any("未回填提交" in e for e in errs), errs
+    assert len(errs) == 5 and any("1 个缺失文件" in e for e in errs) and any("sensor rollup 未回填提交" in e for e in errs), errs
+    assert any("camera_sweeps rollup 未回填提交" in e for e in errs), errs
+    assert any("未冻结的相机 sweeps" in e for e in errs), errs
     assert any("1 帧读取或解码失败" in e for e in errs), errs
 
 
@@ -581,7 +662,12 @@ def test_golden_formal_passes_incremental_clips_and_catches_broken(hardcase_form
     assert m["summary"]["n_image_failed"] == 0 and m["summary"]["camera_frames_complete"]   # 正式口径 J 全成功
     for patch, msg in (({"camera_frames_complete_ok": False}, "应解码的相机帧集合不一致"),
                        ({"n_image_failed": 2}, "2 帧读取或解码失败"),
-                       ({"image_scope": "all", "image_inputs_frozen": False}, "未冻结的相机 sweeps")):
+                       ({"image_scope": "all", "image_inputs_frozen": False}, "未冻结的相机 sweeps"),
+                       ({"camera_sweep_manifest_verified": False}, "未按冻结 camera_sweeps manifest 复核"),
+                       ({"camera_sweep_n_missing": 1}, "camera_sweeps manifest 有 1 个缺失文件"),
+                       ({"camera_sweep_rollup_committed": False}, "camera_sweeps rollup 未回填提交"),
+                       ({"camera_sweeps_match_index": False}, "camera_sweeps 与 hc_sensor_index"),
+                       ({"image_scope": "keyframes"}, "只覆盖部分相机帧")):
         bad = json.loads(json.dumps(obs))
         bad["ad_hardcase"].update(patch)
         assert any(msg in e for e in check_golden(contract, bad)), patch

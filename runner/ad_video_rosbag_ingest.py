@@ -603,6 +603,7 @@ def run_ad_video_ingest(tables_dir: str, bag_root: str, out_dir: str, *, tier: s
     run_result = {
         "status": "ok",
         "formal": formal,
+        "exec_runner": "ray" if ctx.is_ray else "local",   # 实际 Daft 执行器（只记元数据，不改计算）
         "scope": {"frozen": bool(bags["frozen_rollup_sha256"]), "tier": tier,
                   "scene_names_sha256": tier_spec["names_sha256"], "n_scenes": len(scene_tokens)},
         "fingerprints": {"input_fingerprint": hashlib.sha256(

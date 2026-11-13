@@ -53,14 +53,35 @@ def main() -> int:
     ap.add_argument("--frame-partitions", type=int, default=None,
                     help="帧派生对象层分区数（仅 --use-ray 生效；默认继承 fanout 分区语义）")
     ap.add_argument("--json-out", default=None, help="把 metrics JSON 写到该路径（供 sweep 聚合）")
+    ap.add_argument("--candidate-mode", choices=("source-v1",), default=None,
+                    help="Opt-in complete preprocessing/scene/4-second/frame candidate with source provenance")
+    ap.add_argument("--candidate-executor", choices=("local", "ray"), default=None)
+    ap.add_argument("--candidate-duration-filter-scope", choices=("source", "segment"), default=None,
+                    help="Candidate requires explicit original-source or post-scene duration filtering")
     args = ap.parse_args()
 
+    if not args.candidate_mode and (args.candidate_executor or args.candidate_duration_filter_scope):
+        ap.error("candidate options require --candidate-mode")
+    if args.candidate_mode and args.candidate_executor == "local" and (args.use_ray or args.ray_num_cpus is not None):
+        ap.error("local candidate conflicts with Ray execution/resource flags")
+    if args.candidate_mode and (args.fanout_partitions is not None or args.frame_partitions is not None):
+        ap.error("candidate schedules complete objects; separate fanout/frame partitions are not supported")
+    if args.candidate_mode and args.object_partitions is not None and args.object_partitions < 1:
+        ap.error("candidate object partitions must be positive")
+    if args.candidate_mode and (not args.candidate_duration_filter_scope or args.seg_spec):
+        ap.error("source-v1 requires explicit --candidate-duration-filter-scope and uses task split parameters, not --seg-spec")
     task = json.loads(Path(_REPO_ROOT / args.task).read_text())
     from runner.media_derived import configure_media_derived_run
     configure_media_derived_run(Path(args.segments_out).parent)
     pipeline = task.get("pipeline") or []
-    overrides = dict(task.get("engine_overrides") or {})
+    if args.candidate_mode:
+        from runner.media_e2e_candidate import validate_candidate_pipeline
+        validate_candidate_pipeline("video", pipeline, duration_filter_scope=args.candidate_duration_filter_scope)
+    from runner.ray_profile import apply_profile_parallelism
+    overrides = apply_profile_parallelism(task.get("engine_overrides"))
     use_ray = args.use_ray or bool(overrides.get("use_ray"))
+    if args.candidate_mode:
+        use_ray = (args.candidate_executor or "ray") == "ray"
     ray_num_cpus = args.ray_num_cpus or overrides.get("ray_num_cpus")
     object_partitions = (args.object_partitions if args.object_partitions is not None
                          else overrides.get("into_partitions"))
@@ -77,21 +98,37 @@ def main() -> int:
         from paths import resolve_data_path
         objects_lance = str(resolve_data_path(rel))
 
+    if args.candidate_mode and args.json_out and Path(args.json_out).exists():
+        ap.error("candidate metrics output already exists")
     if use_ray:  # 必须在任何 daft 执行前设 RayRunner（与 run_two_layer_audio 同模式）
         import daft
-        if ray_num_cpus:  # strict 机器模式：硬限 Ray 核预算（跨机 apples-to-apples）
+        from runner.ray_profile import effective_ray_cpus, ray_init_args
+        ray_cpus = effective_ray_cpus(ray_num_cpus)
+        if ray_cpus:  # strict 机器模式：硬限 Ray 核预算（跨机 apples-to-apples）
             import ray
             if ray.is_initialized():
                 cur = int(ray.cluster_resources().get("CPU", 0) or 0)
-                if cur > int(ray_num_cpus):
+                if cur > ray_cpus:
                     ray.shutdown()
             if not ray.is_initialized():
-                ray.init(address="local", num_cpus=int(ray_num_cpus),
-                         ignore_reinit_error=True, include_dashboard=False,
-                         _temp_dir=(os.environ.get("VOLC_RAY_TEMP_DIR") or None))
+                ray.init(address="local", ignore_reinit_error=True, include_dashboard=False, **ray_init_args(ray_cpus))
             daft.set_runner_ray()
         else:
             daft.set_runner_ray(address="local")
+
+    if args.candidate_mode:
+        from runner.media_e2e_candidate import run_candidate
+        metrics = run_candidate("video", objects_lance, pipeline, args.segments_out, use_ray=use_ray,
+                                duration_filter_scope=args.candidate_duration_filter_scope,
+                                media_field=args.video_field, frames_out=args.frames_out, failures_out=args.failures_out,
+                                object_partitions=object_partitions,
+                                baseline_task_id=task["task_id"],
+                                task_id=task["task_id"].split("@")[0] + "_source_candidate@v1")
+        if args.json_out:
+            Path(args.json_out).parent.mkdir(parents=True, exist_ok=True)
+            Path(args.json_out).write_text(json.dumps(metrics, ensure_ascii=False, indent=2) + "\n")
+        print(json.dumps({k: v for k, v in metrics.items() if k != "results"}, ensure_ascii=False))
+        return 1 if metrics["status"] == "failed" else 0
 
     from runner.two_layer_video_segments import run_two_layer_video_segments
 

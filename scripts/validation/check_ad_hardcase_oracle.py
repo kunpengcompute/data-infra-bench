@@ -24,6 +24,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import random
@@ -358,6 +359,14 @@ def main() -> int:
         },
     }
     report["passed"] = all(v["passed"] for v in report["checks"].values())
+    # 被核对的是哪一次 S1 运行：联合产线 pipeline_ad_hardcase_video 用它把本报告与 S1 结果、S2 冻结记录对上
+    ident = sorted(json.dumps({"ann_token": r["ann_token"], "sample_token": r["sample_token"]}, sort_keys=True,
+                              ensure_ascii=True, separators=(",", ":"))
+                   for r in _read(uris["hc_events"], ["sample_token", "ann_token"]))
+    report["s1_run"] = {"metrics_sha256": hashlib.sha256(Path(args.metrics_json).read_bytes()).hexdigest(),
+                        "input_fingerprint": ((m.get("run_result") or {}).get("fingerprints") or {}).get("input_fingerprint"),
+                        "hc_events_uri": uris.get("hc_events"), "image_scope": m.get("image_scope"),
+                        "hc_events_identity_sha256": hashlib.sha256("\n".join(ident).encode()).hexdigest()}
     text = json.dumps(report, ensure_ascii=False, indent=2)
     if args.report_json:
         Path(args.report_json).parent.mkdir(parents=True, exist_ok=True)

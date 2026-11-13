@@ -28,6 +28,7 @@ DECLARED = {
     "pytesseract": "pytesseract",
     "ray": "ray",
     "rosbags": "rosbags",
+    "selectolax": "selectolax",
     "samplerate": "samplerate",
     "sentence_transformers": "sentence-transformers",
     "yaml": "PyYAML",

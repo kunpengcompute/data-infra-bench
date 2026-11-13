@@ -57,28 +57,41 @@ class A1VectorInLanceTest(unittest.TestCase):
         self.assertFalse(pa.types.is_fixed_size_list(typ))  # 非向量 sink 不误 cast
 
     def test_emit_vector_mapper_to_fixed_size_list(self):
-        # D2：vectorize emit_vector=true → 真 sentence-transformers list<float32> → sink cast → Lance
-        # fixed_size_list[384]（缺 sentence-transformers/模型则跳过；core 语义走真模型，非 stub）。
-        import pytest
-        pytest.importorskip("sentence_transformers")
+        # This is a UDF/sink schema test, not a model-quality integration test.
+        from unittest.mock import patch
         import daft, lance
         import pyarrow as pa
         from runner.pipeline_builder import _apply_single_step
         from ops.vectorize_ops import VECTOR_EMIT_OPS, DEFAULT_BGE_DIM
+
+        class SchemaModel:
+            def encode(self, text, **kwargs):
+                return [0.25] * DEFAULT_BGE_DIM
+
         self.assertIn("bge_vectorize_mapper", VECTOR_EMIT_OPS)
         df = daft.from_pydict({"text": ["hello world", "foo", ""]})
         step = {"dj_ops": "bge_vectorize_mapper", "category": "mapper",
                 "params": {"dim": DEFAULT_BGE_DIM, "emit_vector": True}}
-        out_df, field = _apply_single_step(df, "text", step, seq=2)
-        self.assertEqual(str(out_df.schema()[field].dtype), "List[Float32]")
-        out_df = _cast_embedding_for_lance(out_df, field, DEFAULT_BGE_DIM)
-        with tempfile.TemporaryDirectory() as d:
-            p = f"{d}/v.lance"
-            out_df.select(field).write_lance(p, mode="overwrite")
-            typ = lance.dataset(p).to_table().column(field).type
-            self.assertTrue(pa.types.is_fixed_size_list(typ))
-            self.assertEqual(typ.list_size, DEFAULT_BGE_DIM)  # 真模型 384 维
-            self.assertEqual(typ.list_size, 16)
+        with patch("ops.vectorize_ops._load_model", return_value=SchemaModel()) as loader:
+            out_df, field = _apply_single_step(df, "text", step, seq=2)
+            self.assertEqual(str(out_df.schema()[field].dtype), "List[Float32]")
+            out_df = _cast_embedding_for_lance(out_df, field, DEFAULT_BGE_DIM)
+            with tempfile.TemporaryDirectory() as d:
+                p = f"{d}/v.lance"
+                out_df.select(field).write_lance(p, mode="overwrite")
+                column = lance.dataset(p).to_table().column(field)
+                self.assertTrue(pa.types.is_fixed_size_list(column.type))
+                self.assertEqual(column.type.list_size, DEFAULT_BGE_DIM)
+                self.assertEqual(column.to_pylist(), [[0.25] * DEFAULT_BGE_DIM] * 2 + [[0.0] * DEFAULT_BGE_DIM])
+            self.assertEqual(loader.call_count, 2)
+
+    def test_missing_model_is_not_replaced_with_synthetic_vectors(self):
+        from unittest.mock import patch
+        from ops.vectorize_ops import dj_bge_vectorize_vec
+
+        with patch("ops.vectorize_ops._load_model", side_effect=FileNotFoundError("offline model missing")):
+            with self.assertRaisesRegex(FileNotFoundError, "offline model missing"):
+                dj_bge_vectorize_vec("nonempty input")
 
 
 @unittest.skipIf(_cast_embedding_for_lance is None, "daft is not installed")

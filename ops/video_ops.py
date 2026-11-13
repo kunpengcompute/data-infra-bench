@@ -397,7 +397,7 @@ def dj_video_split_by_key_frame(
     return out_dir
 
 
-def _detect_scene_times(input_path: str, threshold: float) -> list[float]:
+def _detect_scene_times(input_path: str, threshold: float, *, strict: bool = False) -> list[float]:
     """检测场景切换时间戳（秒）：select=gt(scene,thr)+showinfo，从 stderr 解析 pts_time。
 
     **不能用 `-v error`**——showinfo 是 info 级，会被压掉（旧 bug 家族）。首帧 t≈0 不算切换。
@@ -407,6 +407,8 @@ def _detect_scene_times(input_path: str, threshold: float) -> list[float]:
     cmd = [ffmpeg, "-nostdin", "-hide_banner", "-i", input_path,
            "-vf", f"select='gt(scene,{threshold})',showinfo", "-f", "null", "-"]
     proc = subprocess.run(cmd, capture_output=True, text=True)
+    if strict and proc.returncode != 0:
+        raise RuntimeError(f"scene detection failed: {(proc.stderr or '')[-2000:]}")
     times: list[float] = []
     for m in re.finditer(r"pts_time:([0-9.]+)", proc.stderr or ""):
         t = float(m.group(1))

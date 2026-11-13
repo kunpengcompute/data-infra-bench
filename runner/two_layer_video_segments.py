@@ -415,7 +415,9 @@ def daft_video_fanout(
             # scene/duration 物理切片=physical_segments → media_fanout_video_segments_v1(16 对象/分区)。
             # 不再命中 keyframe 规则(设计裁定 2026-07-25)。apply 开用策略常数,否则回落启发式;显式 fanout_partitions 恒优先。
             from runner.parallelism_apply import resolve_fanout_default
+            from runner.ray_profile import profile_partitions
             nparts_req = (fanout_partitions
+                          or profile_partitions(len(payloads))
                           or resolve_fanout_default("objects", len(payloads), workload_kind="physical_segments")
                           or _default_video_fanout_partitions(len(payloads)))
             df = df.into_partitions(nparts_req)
@@ -566,6 +568,9 @@ def run_video_frame_stage(
 
         payloads = [json.dumps({k: r[k] for k in keys}) for r in seg_rows]
         df = daft.from_pydict({"payload": payloads})
+        if frame_partitions is None:  # 其他档位返回 None，保持不分区
+            from runner.ray_profile import profile_partitions
+            frame_partitions = profile_partitions(len(seg_rows))
         if frame_partitions and frame_partitions > 1:
             df = df.into_partitions(frame_partitions)
 

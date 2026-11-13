@@ -84,6 +84,22 @@ def _ensure_dj_model_cache_env(pipeline: list[dict[str, Any]] | None = None) -> 
     )
 
 
+def ensure_dj_html_parser(pipeline: list[dict[str, Any]] | None = None) -> None:
+    """pipeline 含 clean_html_mapper 时，确认 DJ 用的 selectolax.parser 可导入，否则 loud fail。
+
+    DJ 1.5.2 未声明 selectolax 依赖，而 selectolax 1.0 起移除了 parser 模块：clean_html 每批都报错，
+    skip_op_error 把整批样本丢掉，最后只剩 output_rows=0 的报错，看不出是依赖版本问题。
+    """
+    if "clean_html_mapper" not in {step_dj_ops(s) for s in (pipeline or [])}:
+        return
+    try:
+        import selectolax.parser  # noqa: F401
+    except ImportError as exc:
+        raise RuntimeError(
+            "DJ clean_html_mapper 需要 selectolax.parser（selectolax<1.0；已验证版本 0.4.10，见 "
+            f"deploy/requirements-cross-arch.txt），当前环境导入失败：{exc}") from exc
+
+
 def _ensure_data_juicer_importable() -> None:
     """确保可 import data_juicer。**pip 包优先**，源码树只作显式/兜底来源。
 
@@ -373,6 +389,7 @@ def run_datajuicer_native(
     """
     # 必须在 import data_juicer 之前设好 DATA_JUICER_MODELS_CACHE（DJ 在导入期读它）
     _ensure_dj_model_cache_env(task.get("pipeline") or [])
+    ensure_dj_html_parser(task.get("pipeline") or [])
     _ensure_data_juicer_importable()
     from data_juicer.config import init_configs
     from data_juicer.core import DefaultExecutor

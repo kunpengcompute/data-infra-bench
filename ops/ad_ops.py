@@ -41,17 +41,17 @@ def _rss_mb() -> float:
 # 门控 VOLC_AD_DIAG=1 时，每次真加载**追加**一行 JSON 到 VOLC_AD_DIAG_FILE（默认 /tmp/ad_load_diag.jsonl），
 # 记 pid/本进程内加载序号/加载耗时/索引条目数/加载前后 RSS。跨 worker 统计=wc -l：
 # 若加载次数随 into_partitions 增长 → 假设坐实（冗余加载吃爆并行度）。O_APPEND 小行原子写，多进程安全。
-_AD_DIAG_LOADS_THIS_PROC = 0
+_AD_DIAG_LOAD_THIS_PROC = 0
 
 
 def _ad_diag_emit(t_load_s: float, n_entries: int, rss_before: float, rss_after: float) -> None:
     if not os.environ.get("VOLC_AD_DIAG"):
         return
-    global _AD_DIAG_LOADS_THIS_PROC
-    _AD_DIAG_LOADS_THIS_PROC += 1
+    global _AD_DIAG_LOAD_THIS_PROC
+    _AD_DIAG_LOAD_THIS_PROC += 1
     rec = {
         "pid": os.getpid(),
-        "load_seq_in_proc": _AD_DIAG_LOADS_THIS_PROC,
+        "load_seq_in_proc": _AD_DIAG_LOAD_THIS_PROC,
         "t_load_s": round(t_load_s, 4),
         "n_entries": n_entries,
         "rss_before_mb": rss_before,

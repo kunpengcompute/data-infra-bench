@@ -1,6 +1,6 @@
 {
   "task_id": "pipeline_ad_video_gop_dataloader@v1",
-  "description": "自动驾驶视频训练 dataloader（F–I 阶段）：消费 pipeline_ad_video_rosbag_ingest 冻结的 frames/streams Lance version，按 sample_token + 两个历史 token 生成有序多相机请求；Daft 原生 join、GOP 去重与按 (batch_id, stream_id) 连续 range 合并；H 在 Daft 类 UDF 上执行（native 或 Ray）：B1 每个目标一行逐目标 PyAV，B2 每个 (batch_id, stream_id) 一行、组内唯一 GOP 解一次；I 按请求顺序组装 CPU uint8 RGB24 张量 [history, camera, H, W, 3] 并停表。停表后逐目标与独立顺序完整解码 oracle 核验（runner/ad_video_oracle.py）。",
+  "description": "AD 视频训练 dataloader（设计 docs/ops/EXTENDED_PIPELINES.md，F–I）：消费 pipeline_ad_video_rosbag_ingest 冻结的 frames/streams Lance version，按 sample_token + 两个历史 token 生成有序多相机请求；Daft 原生 join、GOP 去重与按 (batch_id, stream_id) 连续 range 合并；H 在 Daft 类 UDF 上执行（native 或 Ray）：B1 每个目标一行逐目标 PyAV，B2 每个 (batch_id, stream_id) 一行、组内唯一 GOP 解一次；I 按请求顺序组装 CPU uint8 RGB24 张量 [history, camera, H, W, 3] 并停表。停表后逐目标与独立顺序完整解码 oracle 核验（runner/ad_video_oracle.py）。路径 E 只在 media fork（正式基线 b76ee5ba，扩展与引擎同提交配套构建）的 media-reference 输入 + 构建戳/ABI preflight 都齐备时启用；E 为 Daft UDF，与 B1/B2 交付同一张量、同一计时窗口。",
   "input": {
     "kind": "lance_pair",
     "producer": "pipeline_ad_video_rosbag_ingest",
@@ -32,5 +32,5 @@
     "not_measured": "NPU 消费"
   },
   "engine_overrides": {"timing_tier": "p0", "use_ray": false},
-  "expected": {"notes": "golden 重新从 stream.bin 顺序完整解码，逐请求核对 batch_id/slot/重复目标/目标元数据/状态码/RGB sha；唯一 GOP 与读取区间由纯 Python 独立重算，跨 batch 不合并、跳过 GOP 不合并；任何路径全部失败都不通过，标准形状要求全部成功。单次运行只作正确性，不报告吞吐。"}
+  "expected": {"notes": "golden 重新从 stream.bin 顺序完整解码，逐请求核对 batch_id/slot/重复目标/目标元数据/状态码/RGB sha；唯一 GOP 与读取区间由纯 Python 独立重算，跨 batch 不合并、跳过 GOP 不合并；任何路径全部失败都不通过，标准形状要求全部成功。本地主机与单次运行只作正确性，不报告吞吐。"}
 }

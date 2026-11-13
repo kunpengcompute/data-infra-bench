@@ -178,7 +178,9 @@ def daft_fanout(
                     # 当前 media_fanout_video_v1 为 draft(无 keyframe scale 实测)→ resolve_fanout_default 返回 None
                     # → 默认不额外分区(1),不臆造常数(设计裁定 2026-07-25:证据不足不伪装 derived)。
                     from runner.parallelism_apply import resolve_fanout_default
-                    _rec = resolve_fanout_default("objects", len(paths), workload_kind="keyframe_frames")
+                    from runner.ray_profile import profile_partitions
+                    _rec = (profile_partitions(len(paths))
+                            or resolve_fanout_default("objects", len(paths), workload_kind="keyframe_frames"))
                     if _rec:
                         requested = _rec
                     else:

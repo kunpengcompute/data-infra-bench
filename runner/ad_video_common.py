@@ -192,3 +192,64 @@ def describe_au(au: bytes) -> dict[str, Any]:
         "has_param_sets": has_ps,
         "codec_config_sha": hashlib.sha256(ps_bytes).hexdigest() if has_ps else None,
     }
+
+
+# ---------------------------------------------------------------- 公共缩放（两条路线与 oracle 共用）
+# 用户给定的 NPU 输入：普通相机 1280×704，鱼眼 768×512。公开 nuScenes 六路都是普通相机（源 1600×900），不造鱼眼。
+CAMERA_TENSOR_SIZE = {"pinhole": (1280, 704), "fisheye": (768, 512)}
+RESIZE_INTERPOLATION = "BILINEAR"
+# 与已交付材料的通用后处理同一公共路径（resize_rgb24 / Postprocessor）：全尺寸 RGB24 → libswscale BILINEAR → RGB24，
+# 显式单线程；直接缩放到目标宽高（不裁剪、不保持宽高比）。不是自写插值算法。
+RESIZE_RULE = ("libswscale BILINEAR，RGB24 → RGB24：av.VideoFrame.from_ndarray(rgb, 'rgb24').reformat("
+               "width, height, format='rgb24', interpolation='BILINEAR', threads=1)；直接缩放到目标宽高")
+
+
+def parse_tensor_size(spec: str) -> tuple[int, int]:
+    """"1280x704" → (1280, 704)；宽高须为正整数。"""
+    try:
+        w, h = (int(x) for x in str(spec).lower().split("x"))
+    except ValueError as exc:
+        raise ValueError(f"张量尺寸须写成 <宽>x<高>，得到 {spec!r}") from exc
+    if w < 1 or h < 1:
+        raise ValueError(f"张量尺寸须为正数，得到 {spec!r}")
+    return w, h
+
+
+def resize_identity() -> dict[str, Any]:
+    """公共缩放的实现身份：PyAV 与 libswscale 版本（两条路线的解释器须一致才可逐字节对照）。"""
+    import av
+    return {"rule": RESIZE_RULE, "interpolation": RESIZE_INTERPOLATION, "threads": 1, "pyav": av.__version__,
+            "libswscale": ".".join(str(x) for x in av.library_versions.get("libswscale", ())),
+            "libavutil": ".".join(str(x) for x in av.library_versions.get("libavutil", ()))}
+
+
+class SharedResizer:
+    """复用 VideoReformatter 上下文的公共缩放（显式 threads=1）。不缓存任何帧或结果；每次返回独立存储的数组。"""
+
+    def __init__(self) -> None:
+        self._reformatter = None
+
+    def __call__(self, arr: Any, width: int, height: int) -> Any:
+        import av
+        import numpy as np
+        a = np.ascontiguousarray(arr, dtype=np.uint8)
+        if (a.shape[1], a.shape[0]) == (width, height):
+            return a.copy()
+        if self._reformatter is None:
+            self._reformatter = av.video.reformatter.VideoReformatter()
+        frame = av.VideoFrame.from_ndarray(a, format="rgb24")
+        out = self._reformatter.reformat(frame, width=width, height=height, format="rgb24",
+                                         interpolation=RESIZE_INTERPOLATION, threads=1)
+        return np.array(out.to_ndarray(), dtype=np.uint8, copy=True)   # 独立存储，下次调用不会覆盖
+
+
+def resize_rgb(arr: Any, width: int, height: int) -> Any:
+    """uint8 [H, W, 3] → uint8 [height, width, 3]，规则见 RESIZE_RULE（每次新建上下文；worker 内用 SharedResizer 复用）。"""
+    import av
+    import numpy as np
+    a = np.ascontiguousarray(arr, dtype=np.uint8)
+    if (a.shape[1], a.shape[0]) == (width, height):
+        return a.copy()
+    frame = av.VideoFrame.from_ndarray(a, format="rgb24")
+    out = frame.reformat(width=width, height=height, format="rgb24", interpolation=RESIZE_INTERPOLATION, threads=1)
+    return np.array(out.to_ndarray(), dtype=np.uint8, copy=True)

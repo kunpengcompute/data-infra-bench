@@ -201,12 +201,12 @@ def collect_lock_context(env_meta: dict[str, Any] | None = None) -> dict[str, An
         "thread_env": {
             k: env.get(k)
             for k in (
-                "OMP_NUM_THREADS",
-                "OPENBLAS_NUM_THREADS",
-                "MKL_NUM_THREADS",
-                "NUMEXPR_NUM_THREADS",
-                "VECLIB_MAXIMUM_THREADS",
-                "RAYON_NUM_THREADS",
+                "OMP_NUM_THREAD",
+                "OPENBLAS_NUM_THREAD",
+                "MKL_NUM_THREAD",
+                "NUMEXPR_NUM_THREAD",
+                "VECLIB_MAXIMUM_THREAD",
+                "RAYON_NUM_THREAD",
                 "TOKENIZERS_PARALLELISM",
             )
         },

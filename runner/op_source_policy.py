@@ -119,6 +119,7 @@ OP_SOURCE_POLICY: dict[str, OpSource] = {
     "rosbag_topic_extract": _p("udf", "missing", None),               # B：rosbags 纯 Python 按 bag 解相机 topic → 每帧一行
     "h265_nal_parse": _p("udf", "missing", None),                     # C：NAL 起始码切分 + 类型判定（IRAP/参数集/开放 GOP）
     "h265_frame_offset_index": _p("native", "missing", None),         # C：窗口 row_number/累积和 → 帧序号、offset、GOP 起止
+    "h265_frame_offset_compute": _p("native", "missing", None),       # 同上，pipeline_ad_video 用的名字（offset 作为 frames 表的列，不单列建索引）；旧名留给已交付的 rosbag_ingest 任务
     "h265_stream_assemble": _p("udf", "missing", None),               # C：按流 list_agg → 拼 Annex-B stream.bin + sha256
     "video_frame_quality_join": _p("native", "missing", None),        # D：join sample_data 得 sample_token + when 链失败码
     # ---- ad video dataloader F–I（runner/ad_video_gop_dataloader.py；DJ 无对应，Daft-only）----
@@ -129,6 +130,10 @@ OP_SOURCE_POLICY: dict[str, OpSource] = {
     "ad_video_pyav_b1_decode": _p("udf", "missing", None),             # H：逐目标 range 的 PyAV 基线
     "ad_video_pyav_b2_decode": _p("udf", "missing", None),             # H：唯一 GOP 一次的 PyAV 对照
     "ad_video_tensor_assemble": _p("driver_python", "missing", None),  # I：driver 上 NumPy 按请求顺序组装 CPU uint8 RGB24 张量（停表点）
+    "ad_video_pyav_seq_decode": _p("udf", "missing", None),            # H：无帧索引对照，从流起点顺序解到组内最后目标
+    "ad_video_media_engine_decode": _p("udf", "missing", None),        # H：媒体引擎 read_frames_batch（每个 batch 一行）
+    # ---- 难例挖掘 + 视频取帧联合产线 S2（runner/ad_hardcase_video.py；DJ 无对应）----
+    "hc_event_sample_token_dedup": _p("native", "missing", None),      # S2：hc_events.sample_token distinct（计时外）
     # ---- structured dataflow（DJ 无对应）----
     "anti_join": _p("dataflow", "missing", None),
     "explode": _p("dataflow", "missing", None),
@@ -184,3 +189,81 @@ def find_stub_ops(op_names) -> list[str]:
         if is_stub_op(op):
             out.append(op)
     return out
+
+
+# 桩实现所在模块：runner 据此给 filter_execution[].is_stub 赋值，golden 据此复核标记与实现来源一致
+STUB_IMPL_MODULES = frozenset({"ops.spec_stub_ops"})
+NATIVE_EXPR_IMPL = "daft_native_expression"
+FILTER_EXEC_MODES = frozenset({"row", "use_process", "native_expr"})
+
+
+def impl_is_stub(impl: str) -> bool:
+    """实现全名（模块.限定名）是否来自桩模块。"""
+    return any(impl == m or impl.startswith(m + ".") for m in STUB_IMPL_MODULES)
+
+
+def find_runtime_stub_filters(filter_execution) -> list[str]:
+    """运行结果里实际用了桩实现的 filter（保序去重）。
+
+    find_stub_ops 只看策略表；环境变量（如 VOLC_REAL_TEXT_OPS=0）能在运行期把真实现换成桩，
+    这里按 runner 记录复核：is_stub=True，或 impl 来自桩模块（标记缺失/被改时仍能识别）。
+    记录是否完整由 check_filter_execution 另行校验。
+    """
+    out: list[str] = []
+    for rec in filter_execution or ():
+        if not isinstance(rec, dict):
+            continue
+        op = str(rec.get("dj_ops"))
+        impl = rec.get("impl")
+        stub = rec.get("is_stub") is True or (isinstance(impl, str) and impl_is_stub(impl))
+        if stub and op not in out:
+            out.append(op)
+    return out
+
+
+def classify_result_engine(entry) -> str:
+    """golden 结果条目的来源：daft / dj / legacy（无 engine_id，旧 manifest 或手工拼的结果）。"""
+    engine = str((entry or {}).get("engine_id") or "")
+    if engine.startswith("datajuicer"):
+        return "dj"
+    if engine.startswith("daft"):
+        return "daft"
+    return "legacy"
+
+
+def check_filter_execution(text_filter_ops, filter_execution) -> list[str]:
+    """正式 Daft 文本结果的运行期 filter 记录校验，返回违规描述（空=通过）。
+
+    - task 中每个文本 filter 都须有记录（同名 filter 出现几次就至少几条）；
+    - 每条记录 impl 非空、is_stub 为布尔、mode 合法；
+    - is_stub 与 impl 来源一致；mode=native_expr 当且仅当 impl 为原生表达式。
+    """
+    from collections import Counter
+
+    want = Counter(str(op) for op in text_filter_ops)
+    if not want:
+        return []
+    if not isinstance(filter_execution, list):
+        return [f"缺 filter_execution（task 含文本 filter {sorted(want)}）"]
+    errs: list[str] = []
+    recs = [r for r in filter_execution if isinstance(r, dict)]
+    if len(recs) != len(filter_execution):
+        errs.append("filter_execution 含非对象记录")
+    got = Counter(str(r.get("dj_ops")) for r in recs)
+    for op, n in want.items():
+        if got[op] < n:
+            errs.append(f"{op} 记录 {got[op]} 条，task 中出现 {n} 次")
+    for r in recs:
+        op, impl, stub, mode = r.get("dj_ops"), r.get("impl"), r.get("is_stub"), r.get("mode")
+        if not isinstance(impl, str) or not impl.strip():
+            errs.append(f"{op}: 缺 impl")
+            continue
+        if not isinstance(stub, bool):
+            errs.append(f"{op}: is_stub 缺失或非布尔（impl={impl}）")
+        elif stub != impl_is_stub(impl):
+            errs.append(f"{op}: is_stub={stub} 与 impl {impl} 不一致")
+        if mode not in FILTER_EXEC_MODES:
+            errs.append(f"{op}: mode={mode!r} 不在 {sorted(FILTER_EXEC_MODES)}")
+        elif (mode == "native_expr") != (impl == NATIVE_EXPR_IMPL):
+            errs.append(f"{op}: mode={mode} 与 impl {impl} 不一致")
+    return errs

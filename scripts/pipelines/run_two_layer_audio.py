@@ -95,8 +95,22 @@ def main() -> int:
                     help="曲线/扫并行度模式：跳过 DJ 顺序侧与 count compare（省每轮 DJ 成本）。"
                          "只验 Daft 侧 spec_fingerprint+物理产物；跨引擎正式对比不要用")
     ap.add_argument("--json-out", default=None, help="把本轮机器可读 metrics 记录写到该路径（供 bench 聚合）")
+    ap.add_argument("--candidate-mode", choices=("observed-v1",), default=None,
+                    help="Opt-in complete preparation/fanout candidate with explicit errors and source provenance")
+    ap.add_argument("--candidate-executor", choices=("local", "ray"), default=None,
+                    help="Candidate only; local debug avoids Ray even when the old task requests Ray")
     args = ap.parse_args()
 
+    if args.candidate_executor and not args.candidate_mode:
+        ap.error("--candidate-executor requires --candidate-mode")
+    if args.candidate_mode and args.candidate_executor == "local" and (args.use_ray or args.ray_num_cpus is not None):
+        ap.error("local candidate conflicts with Ray execution/resource flags")
+    if args.candidate_mode and args.fanout_partitions is not None:
+        ap.error("candidate schedules complete objects; per-segment --fanout-partitions is not supported")
+    if args.candidate_mode and args.object_partitions is not None and args.object_partitions < 1:
+        ap.error("candidate object partitions must be positive")
+    if args.candidate_mode and (args.dry_run_plan or not args.skip_dj or args.dj_out):
+        ap.error("observed-v1 is physical and not a DJ comparison; requires --skip-dj, no --dry-run-plan/--dj-out")
     if not args.skip_dj and not args.dj_out:
         ap.error("非 --skip-dj 模式必须给 --dj-out（DJ 侧 segment JSONL 输出）")
 
@@ -104,9 +118,18 @@ def main() -> int:
     from runner.media_derived import configure_media_derived_run
     configure_media_derived_run(Path(args.segments_out).parent)
     pipeline = task.get("pipeline") or []
-    overrides = dict(task.get("engine_overrides") or {})
+    if args.candidate_mode:
+        from runner.media_e2e_candidate import validate_candidate_pipeline
+        from runner.segmentation_contract import normalize_spec
+        validate_candidate_pipeline("audio", pipeline)
+        if normalize_spec(json.loads(args.spec))["strategy"] not in {"fixed_interval_ms", "whole"}:
+            ap.error("audio candidate requires physical interval/whole segmentation")
+    from runner.ray_profile import apply_profile_parallelism
+    overrides = apply_profile_parallelism(task.get("engine_overrides"))
     # 任务声明是正式 benchmark 的单一并行预算来源；CLI 仅用于显式 sweep 覆盖。
     use_ray = args.use_ray or bool(overrides.get("use_ray"))
+    if args.candidate_mode:
+        use_ray = (args.candidate_executor or "ray") == "ray"
     ray_num_cpus = args.ray_num_cpus or overrides.get("ray_num_cpus")
     object_partitions = (args.object_partitions if args.object_partitions is not None
                          else overrides.get("into_partitions"))
@@ -122,21 +145,37 @@ def main() -> int:
         from paths import resolve_data_path
         objects_lance = str(resolve_data_path(rel))
 
+    if args.candidate_mode and args.json_out and Path(args.json_out).exists():
+        ap.error("candidate metrics output already exists")
     if use_ray:  # 必须在任何 daft 执行前设 RayRunner（address=local 忽略外部集群，并行度可控）
         import daft
-        if ray_num_cpus:  # strict 机器模式：硬限 Ray 核预算（跨机 apples-to-apples）
+        from runner.ray_profile import effective_ray_cpus, ray_init_args
+        ray_cpus = effective_ray_cpus(ray_num_cpus)
+        if ray_cpus:  # strict 机器模式：硬限 Ray 核预算（跨机 apples-to-apples）
             import ray
             if ray.is_initialized():
                 cur = int(ray.cluster_resources().get("CPU", 0) or 0)
-                if cur > int(ray_num_cpus):
+                if cur > ray_cpus:
                     ray.shutdown()
             if not ray.is_initialized():
-                ray.init(address="local", num_cpus=int(ray_num_cpus),
-                         ignore_reinit_error=True, include_dashboard=False,
-                         _temp_dir=(os.environ.get("VOLC_RAY_TEMP_DIR") or None))
+                ray.init(address="local", ignore_reinit_error=True, include_dashboard=False, **ray_init_args(ray_cpus))
             daft.set_runner_ray()
         else:
             daft.set_runner_ray(address="local")
+
+    if args.candidate_mode:
+        from runner.media_e2e_candidate import run_candidate
+        record = run_candidate("audio", objects_lance, pipeline, args.segments_out,
+                               artifact_dir=Path(args.seg_dir), spec=json.loads(args.spec), use_ray=use_ray,
+                               media_field=args.audio_field,
+                               object_partitions=object_partitions,
+                               baseline_task_id=task["task_id"],
+                               task_id=task["task_id"].split("@")[0] + "_observed_candidate@v1")
+        if args.json_out:
+            Path(args.json_out).parent.mkdir(parents=True, exist_ok=True)
+            Path(args.json_out).write_text(json.dumps(record, ensure_ascii=False, indent=2) + "\n")
+        print(json.dumps({k: v for k, v in record.items() if k != "results"}, ensure_ascii=False))
+        return 1 if record["status"] == "failed" else 0
 
     from runner.derived_count_compare import compare_derived_counts
     from runner.dj_baseline_fanout import dj_audio_fanout_physical

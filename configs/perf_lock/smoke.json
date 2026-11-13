@@ -9,14 +9,14 @@
   "not_for_fair_e2e_total": true,
   "expected_threads_per_proc": 1,
   "required_thread_env": [
-    "OMP_NUM_THREADS",
-    "OPENBLAS_NUM_THREADS",
-    "MKL_NUM_THREADS",
-    "NUMEXPR_NUM_THREADS",
-    "VECLIB_MAXIMUM_THREADS"
+    "OMP_NUM_THREAD",
+    "OPENBLAS_NUM_THREAD",
+    "MKL_NUM_THREAD",
+    "NUMEXPR_NUM_THREAD",
+    "VECLIB_MAXIMUM_THREAD"
   ],
   "optional_thread_env": [
-    "RAYON_NUM_THREADS"
+    "RAYON_NUM_THREAD"
   ],
   "required_cluster_profile": {},
   "require_ray_dj_cpu_budget_equal": false,

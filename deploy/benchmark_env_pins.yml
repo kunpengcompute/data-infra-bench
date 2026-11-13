@@ -1,7 +1,7 @@
 # Current benchmark environment pins
 # ==================================
 # Authority: docs/ops/INSTALL_DEPLOY.md
-# Date: 2026-07-09
+# Date: 2026-11-03
 #
 # Current route uses two conda envs:
 # - xarch: Daft/Ray/Lance target path. The name means cross-arch, not x86.
@@ -15,12 +15,12 @@ channels:
 
 envs:
   xarch:
-    python: "3.10.20"
+    python: "3.11.18"
     packages:
       daft: "0.7.2"
-      ray: "2.55.1"
-      pylance: "7.0.0"
-      lance-namespace: "0.7.7"
+      ray: "2.48.0"
+      pylance: "8.0.1"
+      lance-namespace: "0.8.6"
       pyarrow: "22.0.0"
       numpy: "1.26.4"
       py-data-juicer: "1.5.2"
@@ -35,7 +35,7 @@ envs:
       pytesseract: "0.3.13"
       sentence-transformers: "4.1.0"
       transformers: "4.49.0"
-      torch: "2.12.0"
+      torch: "2.12.0+cpu"
       # Optional video/audio decoder. Verified on current xarch and xdj as 0.14.0.
       # DJ audio patch relaxes its upstream 0.7-only check so this version can be used.
       torchcodec: "0.14.0"
@@ -48,6 +48,7 @@ envs:
       av_open: true
       VideoCodecContext_close: false
 
+  # xdj still records the previous pins; it has not been verified against the xarch 3.11 stack.
   xdj:
     build: "SRC=xarch DST=xdj FORCE_RECREATE=1 bash scripts/env/setup_dj_av11_env.sh"
     python: "3.10.20"

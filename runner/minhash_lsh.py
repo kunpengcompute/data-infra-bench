@@ -18,6 +18,8 @@
 """
 from __future__ import annotations
 
+import os
+
 import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Mapping
@@ -141,8 +143,16 @@ def minhash_lsh_dedup(df: "daft.DataFrame", *, id_col: str, text_col: str,
     t_buckets = time.perf_counter()
 
     # ③ 分组与关联
-    labels, propagation = propagate_min_labels(
-        buckets, signed.select(col(id_col), col(id_col).alias(REP_COL)), id_col, num_docs=rows_hashed)
+    if os.environ.get("VOLC_DEDUP_NATIVE_PROPAGATION", "0") == "1":   # 仅显式=1启用；默认保持当前Ray执行器
+        # 传播改在子进程里用 Daft 本地 native runner 执行（算法相同），见 runner/native_propagation.py
+        from runner.native_propagation import propagate_in_native_subprocess
+        labels, propagation = propagate_in_native_subprocess(
+            buckets, signed.select(col(id_col), col(id_col).alias(REP_COL)).collect(), id_col,
+            num_docs=rows_hashed)
+    else:
+        labels, propagation = propagate_min_labels(
+            buckets, signed.select(col(id_col), col(id_col).alias(REP_COL)), id_col, num_docs=rows_hashed)
+        propagation = {**propagation, "propagation_backend": "current_runner"}  # 与上游同一个 runner（正式运行为 Ray）
     t_end = time.perf_counter()
 
     stats = {

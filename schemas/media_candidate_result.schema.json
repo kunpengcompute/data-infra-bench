@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Opt-in media end-to-end candidate result",
+  "type": "object",
+  "required": ["schema_version", "candidate_mode", "modality", "status", "formal", "executor", "input_objects", "object_counts", "object_count_conserved", "segments", "timing_s", "results"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "candidate_mode": {"enum": ["observed-v1", "source-v1"]},
+    "modality": {"enum": ["audio", "video"]},
+    "status": {"enum": ["ok", "failed"]},
+    "formal": {"const": false},
+    "executor": {"enum": ["local", "ray"]},
+    "input_objects": {"type": "integer", "minimum": 1},
+    "object_counts": {"type": "object", "required": ["ok", "failed", "filtered"], "additionalProperties": {"type": "integer", "minimum": 0}},
+    "object_count_conserved": {"type": "boolean"},
+    "segments": {"type": "integer", "minimum": 0},
+    "timing_s": {"type": "object", "required": ["worker_stages", "wall_including_probes"]},
+    "results": {"type": "array", "items": {"type": "object", "required": ["source_id", "original_source_path", "status", "trace", "errors", "segments"]}}
+  }
+}

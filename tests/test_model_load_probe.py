@@ -26,7 +26,7 @@ def test_emit_gated_by_env(tmp_path, monkeypatch):
     P.emit_model_load("m", 1.0, 100.0, 500.0)
     assert not f.exists()                              # 未设 env → 零开销 no-op
     monkeypatch.setenv("VOLC_MODEL_LOAD_DIAG", "1")
-    P._LOADS_THIS_PROC.clear()
+    P._LOAD_THIS_PROC.clear()
     P.emit_model_load("m", 1.23, 100.0, 500.0)
     rows = [json.loads(l) for l in f.read_text().splitlines() if l.strip()]
     assert len(rows) == 1 and rows[0]["load_seq_in_proc"] == 1 and rows[0]["t_load_s"] == 1.23

@@ -100,14 +100,20 @@ BASELINE_TABLES = ("hc_sensor_index", "hc_sensor_records", "hc_sensor_failures",
                    "hc_candidates", "hc_trends", "hc_events", "hc_scene_stats", "hc_regression_clips")
 MODEL_TABLES = ("hc_event_descriptions", "hc_event_embeddings", "hc_query_results")
 OUTPUT_TABLES = BASELINE_TABLES + MODEL_TABLES
+# I 查询与回归集的产物。v1（pipeline_ad_hardcase_nuscenes@v1）默认 inline 运行 I；
+# 显式候选 pipeline_ad_hardcase_core@v1 跑 A–H（+J）不跑 I，I 由独立候选 pipeline_ad_hardcase_query@v1 读核心产出完成。
+STAGE_I_TABLES = ("hc_scene_stats", "hc_regression_clips", "hc_query_results")
+V1_PIPELINE_ID = "pipeline_ad_hardcase_nuscenes"
+CORE_PIPELINE_ID = "pipeline_ad_hardcase_core"
 _WORK_TABLES = ("a_inputs", "c_files", "c_joined", "c_records_f", "d_sensor_ok", "d_annotations", "e_intersection_hits",
                 "e_vis", "clip_checkpoint")
 DEFAULT_SCOPE_CONFIG = Path(__file__).resolve().parents[1] / "configs" / "ad_hardcase_scene_tiers.json"
 SENSOR_MANIFEST_DIR = "sensor_manifests"     # <tables_dir>/sensor_manifests/<tier>.{jsonl,json}
 MAP_TABLE = "map_intersection"
 # Ray 下每张阶段表落盘后都用 Lance 合并碎片：Daft 在 Ray 上 join/重分区后每个输出分区由上游若干小块拼成，
-# write_lance 每块写一个文件 → P 个分区写出 P² 个分片；下游读回再 join，分片数逐级放大，
-# 全量档会把单 worker 内存耗尽，小表 join 也显著变慢。用 Daft into_partitions 收拢本身又是同类 shuffle，
+# write_lance 每块写一个文件 → P 个分区写出 P² 个分片；下游读回再 join，分片数逐级翻（×85 规模实测
+# C 阶段 108 片 → D 阶段 d_sensor_ok 20 万行 11644 片 → benchmark主机 all 档单 worker 800GB+ OOM；×5 规模 I 阶段
+# 一个 255 行的 join 28s）。用 Daft into_partitions 收拢本身又是同类 shuffle（实测 412k 行要 1170s），
 # 故改为写完后在 Lance 层 compact_files（Rust，不经 Ray shuffle）。按设计就小的表（全量 trainval 也在万行级
 # 以下）合成 1 片；其余合到 --partitions 片，缺省 = Ray 集群 CPU 数。native 无此问题（同表 1~20 片），不动。
 _SMALL_TABLES = frozenset({"hc_sample_context", "e_intersection_hits", "hc_candidates", "hc_trends", "hc_events",
@@ -118,7 +124,7 @@ _SMALL_TABLES = frozenset({"hc_sample_context", "e_intersection_hits", "hc_candi
 # ============================================================================
 # 纯几何（NumPy，批量向量化；与 devkit Box/view_points/box_in_image/points_in_box 同口径）
 # 小矩阵（3×3/3×8）一律 einsum 不走 `@`：`@` 会派发到 OpenBLAS，其线程池在调用后自旋，
-# 会占去大部分进程 CPU 采样，把 Rust 占比归因淹没。
+# 本地主机 perf 实测占进程 CPU 采样 76%，会把 Rust 占比归因整个淹掉。
 # ============================================================================
 def quat_to_rotmat(q: np.ndarray) -> np.ndarray:
     """(N,4) 四元数 [w,x,y,z] → (N,3,3) 旋转矩阵（先归一化，同 pyquaternion）。"""
@@ -288,7 +294,7 @@ def _names_sha256(names: list[str]) -> str:
 
 
 def load_tier(scope_config: str | Path, version: str, tier: str) -> dict[str, Any]:
-    """从已提交的分档清单取 (version, tier) → {names, names_sha256, sensor_rollup_sha256}；清单自身 sha 不符即拒绝。"""
+    """从已提交的分档清单取 (version, tier) → {names, names_sha256, 两个 rollup}；清单自身 sha 不符即拒绝。"""
     cfg = json.loads(Path(scope_config).read_text(encoding="utf-8"))
     tiers = (cfg.get("datasets", {}).get(version) or {}).get("tiers") or {}
     if tier not in tiers:
@@ -299,7 +305,8 @@ def load_tier(scope_config: str | Path, version: str, tier: str) -> dict[str, An
     if len(set(names)) != len(names) or _names_sha256(names) != t["names_sha256"]:
         raise ValueError(f"{scope_config} 分档 {version}/{tier} 的 scene 清单与 names_sha256 不符（被改动？）")
     return {"tier": tier, "names": names, "names_sha256": t["names_sha256"],
-            "sensor_rollup_sha256": t.get("sensor_rollup_sha256")}
+            "sensor_rollup_sha256": t.get("sensor_rollup_sha256"),
+            "camera_sweeps_rollup_sha256": t.get("camera_sweeps_rollup_sha256")}
 
 
 def resolve_scene_tokens(tables_dir: Path, names: list[str]) -> list[str]:
@@ -351,6 +358,33 @@ def scope_sensor_files(tables_dir: Path, scene_tokens: list[str], params: Hardca
     return sorted((fn, ch) for fn, (_, ch) in first.items())
 
 
+def scope_camera_sweep_files(tables_dir: Path, scene_tokens: list[str]) -> list[tuple[str, str]]:
+    """范围内相机非关键帧（sweeps）的 (filename, channel)，按 filename 排序 = J 全帧在关键帧之外要读的文件。
+
+    与 B 索引同口径：sweep 记录的 sample_token 落在范围内才算；同一文件多条记录按源 JSON 顺序保留首次出现。
+    """
+    import lance
+    import pyarrow as pa
+    import pyarrow.compute as pc
+
+    def t(name, cols):
+        return lance.dataset(str(tables_dir / f"{name}.lance")).to_table(columns=cols)
+
+    samp = t("sample", ["token", "scene_token"])
+    in_scope = samp.filter(pc.is_in(samp["scene_token"], value_set=pa.array(scene_tokens)))["token"]
+    sd = t("sample_data", ["sample_token", "calibrated_sensor_token", "filename", "is_key_frame", "json_row"])
+    sd = sd.filter(pc.and_(pc.invert(sd["is_key_frame"]), pc.is_in(sd["sample_token"], value_set=in_scope)))
+    cs = t("calibrated_sensor", ["token", "sensor_token"]).rename_columns(["calibrated_sensor_token", "sensor_token"])
+    sen = t("sensor", ["token", "channel", "modality"]).rename_columns(["sensor_token", "channel", "modality"])
+    j = sd.join(cs, "calibrated_sensor_token").join(sen, "sensor_token")
+    j = j.filter(pc.equal(j["modality"], "camera"))
+    first: dict[str, tuple[int, str]] = {}
+    for fn, ch, row in zip(j["filename"].to_pylist(), j["channel"].to_pylist(), j["json_row"].to_pylist()):
+        if fn not in first or row < first[fn][0]:
+            first[fn] = (row, ch)
+    return sorted((fn, ch) for fn, (_, ch) in first.items())
+
+
 def _hash_file(path: str) -> tuple[int | None, str | None]:
     try:
         h = hashlib.sha256()
@@ -386,6 +420,11 @@ def sensor_manifest_paths(tables_dir: Path, tier: str) -> tuple[Path, Path]:
     return d / f"{tier}.jsonl", d / f"{tier}.json"
 
 
+def camera_sweep_manifest_paths(tables_dir: Path, tier: str) -> tuple[Path, Path]:
+    d = tables_dir / SENSOR_MANIFEST_DIR
+    return d / f"{tier}.camera_sweeps.jsonl", d / f"{tier}.camera_sweeps.json"
+
+
 def verify_sensor_manifest(tables_dir: Path, nusc_root: str, tier: dict[str, Any], scene_tokens: list[str],
                            params: HardcaseParams, metadata_fingerprint: str | None,
                            mode: str = "sha", workers: int = 16) -> dict[str, Any]:
@@ -395,10 +434,29 @@ def verify_sensor_manifest(tables_dir: Path, nusc_root: str, tier: dict[str, Any
     2) 元数据未变：冻结时的 metadata 指纹 == 当前表指纹；manifest 路径集 == 当前范围的关键帧文件集
     3) 文件未变：mode=sha 逐文件重算 sha256（默认，证据档）；mode=size 只比字节数（快速档）
     """
+    return _verify_frozen_files(sensor_manifest_paths(tables_dir, tier["tier"]), nusc_root, tier,
+                                tier.get("sensor_rollup_sha256"),
+                                lambda: scope_sensor_files(tables_dir, scene_tokens, params),
+                                metadata_fingerprint, "关键帧", mode, workers)
+
+
+def verify_camera_sweep_manifest(tables_dir: Path, nusc_root: str, tier: dict[str, Any], scene_tokens: list[str],
+                                 metadata_fingerprint: str | None, mode: str = "sha",
+                                 workers: int = 16) -> dict[str, Any]:
+    """J 全帧的第二份冻结：相机 sweeps 按同样三条规则复核；关键帧清单和它的 rollup 不受影响。"""
+    return _verify_frozen_files(camera_sweep_manifest_paths(tables_dir, tier["tier"]), nusc_root, tier,
+                                tier.get("camera_sweeps_rollup_sha256"),
+                                lambda: scope_camera_sweep_files(tables_dir, scene_tokens),
+                                metadata_fingerprint, "相机 sweeps", mode, workers)
+
+
+def _verify_frozen_files(paths: tuple[Path, Path], nusc_root: str, tier: dict[str, Any], committed: str | None,
+                         want_files: Any, metadata_fingerprint: str | None, label: str,
+                         mode: str, workers: int) -> dict[str, Any]:
     if mode not in ("sha", "size"):
         raise ValueError(f"verify mode 只能是 sha/size：{mode!r}")
     t0 = time.perf_counter()
-    jpath, spath = sensor_manifest_paths(tables_dir, tier["tier"])
+    jpath, spath = paths
     if not jpath.is_file() or not spath.is_file():
         raise FileNotFoundError(f"缺 sensor manifest {jpath}；先跑 scripts/data/freeze_ad_hardcase_sensors.py "
                                 f"--tier {tier['tier']}")
@@ -407,15 +465,14 @@ def verify_sensor_manifest(tables_dir: Path, nusc_root: str, tier: dict[str, Any
     rollup = sensor_rollup(rows)
     if rollup != summ.get("rollup_sha256"):
         raise ValueError(f"{jpath} 重算 rollup {rollup[:12]} != 摘要 {str(summ.get('rollup_sha256'))[:12]}（manifest 被改动）")
-    committed = tier.get("sensor_rollup_sha256")
     if committed and committed != rollup:
         raise ValueError(f"sensor manifest rollup {rollup[:12]} != 已提交 {committed[:12]}（{tier['tier']}），"
                          f"本机传感器文件与冻结口径不一致")
     if summ.get("metadata_fingerprint") != metadata_fingerprint or summ.get("names_sha256") != tier["names_sha256"]:
         raise ValueError("sensor manifest 冻结时的 metadata/scene 清单与本次不同；重新冻结")
-    want = scope_sensor_files(tables_dir, scene_tokens, params)
+    want = want_files()
     if [(r["path"], r["channel"]) for r in sorted(rows, key=lambda r: r["path"])] != want:
-        raise ValueError(f"sensor manifest 文件集({len(rows)}) != 当前范围关键帧文件集({len(want)})")
+        raise ValueError(f"sensor manifest 文件集({len(rows)}) != 当前范围{label}文件集({len(want)})")
     root = nusc_root.rstrip("/")
     if mode == "sha":
         now = build_sensor_manifest(nusc_root, want, workers)
@@ -693,13 +750,16 @@ class _Ctx:
     camera_backend: str = "native"            # native (Daft expressions, default) | numpy (original UDF)
     native_ops: frozenset = frozenset({"assoc", "health", "polygon", "lidar"})   # default: all native
     work_format: str = "parquet"               # parquet (default) | lance (work tables only; outputs/inputs stay Lance)
-    image_scope: str = "keyframes"             # J: keyframes（默认，冻结清单覆盖）| all（+ sweeps，输入未冻结，仅诊断）| none
+    image_scope: str = "all"                   # J: all（默认，全部相机帧，sweeps 单独冻结）| keyframes（仅诊断）| none
+    camera_sweep_jsonl: Path | None = None    # J 全帧：冻结的相机 sweeps 清单；其它档为 None
     write_partitions: int | None = None       # Ray 下非小表落盘后合并到的分片数（--partitions 优先，缺省 = 集群 CPU 数）
     stage_s: dict[str, float] = field(default_factory=dict)
     stage_metrics: dict[str, dict[str, Any]] = field(default_factory=dict)
     stage_rows: dict[str, int] = field(default_factory=dict)
     counts: dict[str, int] = field(default_factory=dict)
     extra: dict[str, Any] = field(default_factory=dict)
+    # 只读源表：表名 → 另一次运行的产物 URI（独立 I 候选读核心产出用）；默认空 = 全部表都在本次 out_dir
+    source_tables: dict[str, str] = field(default_factory=dict)
 
 
 def _read(ctx: _Ctx, name: str):
@@ -721,6 +781,8 @@ def _work_parquet(ctx: _Ctx, name: str) -> bool:
 
 
 def _uri(ctx: _Ctx, name: str) -> str:
+    if name in ctx.source_tables:
+        return ctx.source_tables[name]
     sub = "_work" if _is_work(name) else ""
     return str(ctx.out_dir / sub / f"{name}.{'parquet' if _work_parquet(ctx, name) else 'lance'}")
 
@@ -1242,7 +1304,7 @@ def _query_filter(filters: tuple[tuple[str, Any], ...]):
 
 
 def _deterministic_topk(uri: str, query, k: int, n_rows: int, nprobes: int | None) -> list[dict[str, Any]]:
-    """Top-K 且结果确定：描述是模板生成的，不同事件可能文本相同 → 向量相同 → 距离并列。并列项按 ann_token 排；
+    """Top-K 且结果确定：描述是模板生成的，不维护者件可能文本相同 → 向量相同 → 距离并列。并列项按 ann_token 排；
     逐步多取候选直到第 K 名的并列组完整取到（或取完全表）。nprobes=索引分区数 → 小表上即精确检索。"""
     from runner.vector_index import topk_search
     want = min(k, n_rows)
@@ -1263,6 +1325,8 @@ def _i_query(ctx: _Ctx, *, model_chain: bool, checkpoint_uri: str | None) -> Non
 
     from runner.pipeline_builder import _apply_join
     p = ctx.params
+    phase = ctx.extra.setdefault("i_phase_s", {})
+    t_phase = time.perf_counter()
     # ---- 场景分组统计 ----
     ev = _back(ctx, "hc_events")
     stats = ev.groupby("scene_token").agg(
@@ -1285,6 +1349,8 @@ def _i_query(ctx: _Ctx, *, model_chain: bool, checkpoint_uri: str | None) -> Non
                "n_candidates", "n_events", "n_event_instances", "n_pedestrian_events", "n_cyclist_events",
                "n_turning_events", "n_intersection_events")}))
     n_rows = _write(ctx, out.sort("scene_name"), "hc_scene_stats")
+    phase["scene_stats_s"] = round(time.perf_counter() - t_phase, 6)
+    t_phase = time.perf_counter()
 
     # ---- 回归集 clip manifest：每事件带该 sample 全部 12 路传感器 token/文件，按 scene 划 split ----
     sens = (_back(ctx, "hc_sensor_records").where(col("index_status") == "indexed")
@@ -1306,13 +1372,17 @@ def _i_query(ctx: _Ctx, *, model_chain: bool, checkpoint_uri: str | None) -> Non
     if new_keys.num_rows:
         lance.write_dataset(new_keys, ckpt, mode="append" if Path(ckpt).exists() else "create")
     n_rows += n_clips
+    phase["regression_clips_and_checkpoint_s"] = round(time.perf_counter() - t_phase, 6)
 
     # ---- 向量检索 + 标签/阈值过滤（完整模型链）----
     if model_chain:
         from runner.vector_index import build_vector_index
         emb_uri = _uri(ctx, "hc_event_embeddings")
         n_emb = ctx.counts.get("hc_event_embeddings", 0)
+        t_phase = time.perf_counter()
         ctx.extra["vector_index"] = build_vector_index(emb_uri, "embedding") if n_emb else None
+        phase["index_build_s"] = round(time.perf_counter() - t_phase, 6)
+        t_phase = time.perf_counter()
         vec = _vector_fn(ctx)
         rows: list[dict[str, Any]] = []
         desc = _back(ctx, "hc_event_descriptions")
@@ -1339,6 +1409,7 @@ def _i_query(ctx: _Ctx, *, model_chain: bool, checkpoint_uri: str | None) -> Non
         sheet.write_text("".join(json.dumps({**r, "relevant": None}, ensure_ascii=False) + "\n" for r in rows),
                          encoding="utf-8")
         ctx.extra["labeling_sheet"] = str(sheet)
+        phase["retrieval_s"] = round(time.perf_counter() - t_phase, 6)
     ctx.stage_rows["i_query"] = n_rows
 
 
@@ -1403,19 +1474,24 @@ def run_ad_hardcase(tables_dir: str, out_dir: str, *, nusc_root: str, tier: str,
                     scope_config: str | Path = DEFAULT_SCOPE_CONFIG, verify_sensors: str = "sha",
                     verify_workers: int = 16, partitions: int | None = None,
                     params: HardcaseParams | None = None, model_chain: bool = True,
-                    checkpoint_uri: str | None = None, camera_backend: str | None = None) -> dict[str, Any]:
+                    checkpoint_uri: str | None = None, camera_backend: str | None = None,
+                    run_stage_i: bool = True) -> dict[str, Any]:
     """跑 A–I → 输出 Lance 表 + 分阶段耗时/CPU 秒/峰值 RSS/行吞吐 + golden run_result。
 
     范围 = 已提交分档 (dataset version, tier)；计时窗口前按冻结 sensor manifest 复核传感器文件。
     model_chain=False → "无模型的几何+索引基线"（跳过 H 与 I 的向量检索）。
+    run_stage_i=True（默认）= v1 原样 inline 跑 I；False = 显式候选 pipeline_ad_hardcase_core（A–H + J，不跑 I、
+    不产出 I 表），I 由 runner.ad_hardcase_query 读本次产出另行完成。
     """
+    if not run_stage_i and checkpoint_uri is not None:
+        raise ValueError("run_stage_i=False 不跑 I，不接受 checkpoint_uri（回归集 checkpoint 属于独立 I 候选）")
     camera_backend = _resolve_camera_backend(camera_backend)
     from runner.ad_hardcase_native_ops import resolve_native_ops
     native_ops = resolve_native_ops(os.environ.get("VOLC_HC_NATIVE_OPS"))
     work_format = os.environ.get("VOLC_HC_WORK_FORMAT", "parquet")
-    # 默认只解码关键帧：冻结的 sensor manifest 只覆盖 12 路关键帧；all 会再读相机 sweeps（未冻结、未复核，
-    # sweeps 也可能未解压），结果标 image_inputs_frozen=false，正式 golden 拒收
-    image_scope = os.environ.get("VOLC_HC_IMAGE_SCOPE", "keyframes")
+    # 默认解码全部相机帧：关键帧由 sensor manifest 冻结，sweeps 由 camera_sweeps manifest 冻结（缺清单直接失败）。
+    # keyframes 只作诊断（正式 golden 拒收）；none 用于联合产线 S1，只复核关键帧清单
+    image_scope = os.environ.get("VOLC_HC_IMAGE_SCOPE", "all")
     if image_scope not in IMAGE_SCOPES:
         raise ValueError(f"VOLC_HC_IMAGE_SCOPE={image_scope!r}; expected one of {IMAGE_SCOPES}")
     if work_format not in ("lance", "parquet"):
@@ -1435,11 +1511,16 @@ def run_ad_hardcase(tables_dir: str, out_dir: str, *, nusc_root: str, tier: str,
     scene_tokens = resolve_scene_tokens(tdir, tier_spec["names"])
     sensors = verify_sensor_manifest(tdir, str(nusc_root), tier_spec, scene_tokens, p,
                                      manifest.get("fingerprint"), mode=verify_sensors, workers=verify_workers)
+    camera_sweeps = (verify_camera_sweep_manifest(tdir, str(nusc_root), tier_spec, scene_tokens, manifest.get("fingerprint"),
+                                                  mode=verify_sensors, workers=verify_workers)
+                     if image_scope == "all" else None)
     meter = _Meter()
     import daft
     ctx = _Ctx(is_ray=daft.get_or_create_runner().name == "ray",
                tables_dir=tdir, out_dir=Path(out_dir), nusc_root=str(nusc_root),
-               manifest_jsonl=sensor_manifest_paths(tdir, tier)[0], partitions=partitions, params=p,
+               manifest_jsonl=sensor_manifest_paths(tdir, tier)[0],
+               camera_sweep_jsonl=camera_sweep_manifest_paths(tdir, tier)[0] if camera_sweeps else None,
+               partitions=partitions, params=p,
                meter=meter, scene_tokens=scene_tokens, camera_backend=camera_backend,
                native_ops=native_ops, work_format=work_format, image_scope=image_scope)
     if ctx.is_ray:
@@ -1447,7 +1528,7 @@ def run_ad_hardcase(tables_dir: str, out_dir: str, *, nusc_root: str, tier: str,
         ctx.write_partitions = partitions or max(1, int(ray.cluster_resources().get("CPU", 1)))
     udfs = _make_udfs(_vru_label_indices(ctx))
     # 一次性导入预热（不计时/不采样）：Daft 的 PySeries.from_pylist 首次遇到 numpy 整数标量会 import
-    # torch(+CUDA 库)，占去可观的采样窗口。预热同一路径把它挪到窗口外；完整模型链顺带预载模型。
+    # torch(+CUDA 库)，本地主机实测占采样窗口 ~9%。预热同一路径把它挪到窗口外；完整模型链顺带预载模型。
     tw = time.perf_counter()
     import daft
     daft.Series.from_pylist([np.int64(0)])
@@ -1471,7 +1552,8 @@ def run_ad_hardcase(tables_dir: str, out_dir: str, *, nusc_root: str, tier: str,
               ("g_trend", lambda: _g_trend(ctx))]
     if model_chain:
         stages += [("h_describe", lambda: _h_describe(ctx, udfs)), ("h_embed", lambda: _h_embed(ctx))]
-    stages += [("i_query", lambda: _i_query(ctx, model_chain=model_chain, checkpoint_uri=checkpoint_uri))]
+    if run_stage_i:
+        stages += [("i_query", lambda: _i_query(ctx, model_chain=model_chain, checkpoint_uri=checkpoint_uri))]
     if image_scope != "none":
         stages += [("j_camera", lambda: _j_camera(ctx))]
     for name, fn in stages:
@@ -1482,7 +1564,7 @@ def run_ad_hardcase(tables_dir: str, out_dir: str, *, nusc_root: str, tier: str,
     peak_total = meter.peak_mb()
     meter.stop()
 
-    summary = summarize_outputs(ctx, model_chain=model_chain)
+    summary = summarize_outputs(ctx, model_chain=model_chain, stage_i=run_stage_i)
     h = ctx.stage_metrics.get("h_embed")
     if h is not None:
         load_s, n_loads = ctx.extra.get("h_embed_model_load") or (None, 0)
@@ -1494,10 +1576,22 @@ def run_ad_hardcase(tables_dir: str, out_dir: str, *, nusc_root: str, tier: str,
     e["lidar_points_per_s"] = (round(summary["lidar_points_read"] / e["wall_s"], 1)
                                if e.get("wall_s") else None)
     tables = OUTPUT_TABLES if model_chain else BASELINE_TABLES
+    if not run_stage_i:
+        tables = tuple(t for t in tables if t not in STAGE_I_TABLES)
     uris = {t: _uri(ctx, t) for t in tables}
     if image_scope != "none":
         uris["hc_camera_frames"] = _uri(ctx, "hc_camera_frames")
     scope_fp = hashlib.sha256(json.dumps(sorted(scene_tokens)).encode()).hexdigest()
+    # 只有 J 全帧才把 sweeps 计入输入指纹；none/keyframes 与此前指纹相同
+    input_key = f"{manifest.get('fingerprint')}|{scope_fp}|{sensors['rollup_sha256']}"
+    fingerprints = {"metadata_fingerprint": manifest.get("fingerprint"), "scene_scope_fingerprint": scope_fp,
+                    "sensor_manifest_fingerprint": sensors["rollup_sha256"]}
+    consistent = {"sensor_manifest_fingerprint": sensors["verified"]}
+    if camera_sweeps:
+        camera_sweeps["matches_index"] = bool(summary.get("camera_sweeps_match_index"))
+        input_key += f"|{camera_sweeps['rollup_sha256']}"
+        fingerprints["camera_sweep_manifest_fingerprint"] = camera_sweeps["rollup_sha256"]
+        consistent["camera_sweep_manifest_fingerprint"] = camera_sweeps["verified"]
     links = [("hc_sensor_failures", "file_path", "hc_sensor_records", "file_path"),
              ("hc_failures", "ann_token", "hc_object_frames", "ann_token"),
              ("hc_camera_projections", "ann_token", "hc_object_frames", "ann_token"),
@@ -1514,17 +1608,17 @@ def run_ad_hardcase(tables_dir: str, out_dir: str, *, nusc_root: str, tier: str,
                   ("hc_query_results", "ann_token", "hc_events", "ann_token")]
     run_result = {
         "status": "ok",
-        "fingerprints": {"input_fingerprint": hashlib.sha256(
-            f"{manifest.get('fingerprint')}|{scope_fp}|{sensors['rollup_sha256']}".encode()).hexdigest(),
-            "metadata_fingerprint": manifest.get("fingerprint"), "scene_scope_fingerprint": scope_fp,
-            "sensor_manifest_fingerprint": sensors["rollup_sha256"]},
-        "fingerprints_consistent": {"sensor_manifest_fingerprint": sensors["verified"]},
+        "fingerprints": {"input_fingerprint": hashlib.sha256(input_key.encode()).hexdigest(), **fingerprints},
+        "fingerprints_consistent": consistent,
         "scope": {"frozen": True, "tier": tier, "scene_names_sha256": tier_spec["names_sha256"],
                   "n_scenes": len(scene_tokens)},
         "sensor_manifest": sensors,
+        "camera_sweep_manifest": camera_sweeps,
         "model_chain": model_chain,
         "camera_backend": camera_backend, "native_ops": sorted(native_ops), "work_format": work_format,
-        "image_scope": image_scope, "image_inputs_frozen": image_scope in ("none", "keyframes"),
+        "image_scope": image_scope,
+        "image_inputs_frozen": (image_scope in ("none", "keyframes")
+                                or bool(camera_sweeps and camera_sweeps["formal"] and camera_sweeps["matches_index"])),
         "stages_run": [n for n, _ in stages],
         "clip_checkpoint_preexisting": bool(ctx.extra.get("clip_checkpoint_preexisting")),
         "lance_outputs": uris,
@@ -1534,9 +1628,15 @@ def run_ad_hardcase(tables_dir: str, out_dir: str, *, nusc_root: str, tier: str,
                           "parent": pa_, "parent_key": pk} for c, ck, pa_, pk in links
                          if c in uris and pa_ in uris],
     }
+    if not run_stage_i:   # 只在候选里出现，v1 run_result 结构不变
+        run_result.update({"pipeline_id": CORE_PIPELINE_ID, "stage_i_run": False, "candidate": True, "formal": False,
+                           "formal_blockers": ["candidate_contract_unapproved"],
+                           "stage_i_note": "未跑 I：hc_scene_stats / hc_regression_clips / hc_query_results 由 "
+                                           "pipeline_ad_hardcase_query 读本次产出生成；本结果耗时不是 v1 的优化收益"})
     return {
         "dataset_version": manifest.get("version"), "tier": tier, "n_scenes": len(scene_tokens),
-        "scene_tokens": scene_tokens, "sensor_manifest": sensors, "params": asdict(p),
+        "scene_tokens": scene_tokens, "sensor_manifest": sensors, "camera_sweep_manifest": camera_sweeps,
+        "params": asdict(p),
         "partitions": partitions, "write_partitions": ctx.write_partitions, "model_chain": model_chain,
         "camera_backend": camera_backend, "native_ops": sorted(native_ops), "work_format": work_format,
         "image_scope": image_scope,
@@ -1565,7 +1665,7 @@ def _hist(vals) -> dict[str, int]:
     return h
 
 
-def summarize_outputs(ctx: _Ctx, *, model_chain: bool) -> dict[str, Any]:
+def summarize_outputs(ctx: _Ctx, *, model_chain: bool, stage_i: bool = True) -> dict[str, Any]:
     """从落盘表回读做守恒/枚举/真实性统计（离线 pyarrow，不进计时；golden 另行独立回读）。"""
     import lance
     import pyarrow as pa
@@ -1602,7 +1702,8 @@ def summarize_outputs(ctx: _Ctx, *, model_chain: bool) -> dict[str, Any]:
     cand = tbl("hc_candidates", ["ann_token", "rule_near", "rule_visible", "rule_context"]).to_pydict()
     tr = tbl("hc_trends", ["ann_token", "trend_status"]).to_pydict()
     ev = tbl("hc_events", ["ann_token"]).to_pydict()
-    clips = tbl("hc_regression_clips", ["ann_token", "split", "sensor_records"]).to_pydict()
+    clips = (tbl("hc_regression_clips", ["ann_token", "split", "sensor_records"]).to_pydict() if stage_i
+             else None)
 
     q = of["quality_status"]
     ok_tokens = {t for t, s in zip(of["ann_token"], q) if s == "ok"}
@@ -1677,14 +1778,14 @@ def summarize_outputs(ctx: _Ctx, *, model_chain: bool) -> dict[str, Any]:
         "n_events": len(ev["ann_token"]),
         "events_eq_approaching": set(ev["ann_token"]) == {t for t, s in zip(tr["ann_token"], tr["trend_status"])
                                                           if s == "approaching"},
-        # I
-        "n_regression_clips": len(clips["ann_token"]),
-        "clip_split_breakdown": _hist(clips["split"]),
-        "clips_have_sensor_records": all(x for x in clips["sensor_records"]),
     }
+    if stage_i:   # I（v1 默认）；core 候选不跑 I，这三项不出现，避免把“没跑”写成 0
+        out.update({"n_regression_clips": len(clips["ann_token"]),
+                    "clip_split_breakdown": _hist(clips["split"]),
+                    "clips_have_sensor_records": all(x for x in clips["sensor_records"])})
     if ctx.image_scope != "none":
         # J：应解码的相机帧 = 本档索引里的相机记录（keyframes 档只取关键帧）；读/解码失败不得静默
-        idx = tbl("hc_sensor_index", ["sample_data_token", "modality", "is_key_frame"]).to_pydict()
+        idx = tbl("hc_sensor_index", ["sample_data_token", "filename", "modality", "is_key_frame"]).to_pydict()
         want = {t for t, m, k in zip(idx["sample_data_token"], idx["modality"], idx["is_key_frame"])
                 if m == "camera" and (k or ctx.image_scope == "all")}
         cf = tbl("hc_camera_frames", ["sample_data_token", "image_ok"]).to_pydict()
@@ -1696,18 +1797,26 @@ def summarize_outputs(ctx: _Ctx, *, model_chain: bool) -> dict[str, Any]:
                                        and len(cf["sample_data_token"]) == len(want)),
             "n_image_failed": sum(1 for x in cf["image_ok"] if not x),
         })
+        if ctx.camera_sweep_jsonl:
+            # 冻结的 sweeps 必须正好是 J 实际读的非关键帧：两边各算一次，口径漂移在这里暴露
+            frozen = {json.loads(x)["path"] for x in ctx.camera_sweep_jsonl.read_text(encoding="utf-8").splitlines() if x.strip()}
+            out["camera_sweeps_match_index"] = frozen == {
+                f for f, m, k in zip(idx["filename"], idx["modality"], idx["is_key_frame"]) if m == "camera" and not k}
     if model_chain:
         de = tbl("hc_event_descriptions", ["ann_token", "description"]).to_pydict()
         em = lance.dataset(_uri(ctx, "hc_event_embeddings"))
-        qr = tbl("hc_query_results", ["query_name", "tag_match"]).to_pydict()
         out.update({
             "n_descriptions": len(de["ann_token"]),
             "descriptions_nonempty": all(bool(d) for d in de["description"]),
             "n_embeddings": em.count_rows(),
             "embedding_type": str(em.schema.field("embedding").type),
-            "n_query_results": len(qr["query_name"]),
-            "query_tag_match_rate": {n: round(sum(1 for x, m in zip(qr["query_name"], qr["tag_match"])
-                                                  if x == n and m) / max(1, qr["query_name"].count(n)), 3)
-                                     for n in sorted(set(qr["query_name"]))},
         })
+        if stage_i:
+            qr = tbl("hc_query_results", ["query_name", "tag_match"]).to_pydict()
+            out.update({
+                "n_query_results": len(qr["query_name"]),
+                "query_tag_match_rate": {n: round(sum(1 for x, m in zip(qr["query_name"], qr["tag_match"])
+                                                      if x == n and m) / max(1, qr["query_name"].count(n)), 3)
+                                         for n in sorted(set(qr["query_name"]))},
+            })
     return out

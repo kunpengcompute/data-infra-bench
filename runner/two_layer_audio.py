@@ -463,7 +463,9 @@ def daft_audio_fanout(
         if is_ray:  # NativeRunner 上 into_partitions 是 no-op → 只在 Ray 下分区，避免无效警告
             # 缺省时:apply 开→ratified 策略常数(media_fanout_audio_v1,physical_segments,200 段/分区)；否则回落旧启发式。显式 fanout_partitions 恒优先。
             from runner.parallelism_apply import resolve_fanout_default
+            from runner.ray_profile import profile_partitions
             nparts = (fanout_partitions
+                      or profile_partitions(len(plan_json))
                       or resolve_fanout_default("segments", len(plan_json), workload_kind="physical_segments")
                       or _default_fanout_partitions(len(plan_json)))
             df = df.into_partitions(nparts)

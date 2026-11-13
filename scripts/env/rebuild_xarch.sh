@@ -6,7 +6,7 @@
 # 更高版本会触发 vectorize 的 meta-tensor 错误与 torchcodec 崩溃。
 #
 # 目标版本（自检会断言核心三个）：
-#   python 3.10.20 · daft 0.7.2 · pylance(lance) 7.0.0 · pyarrow 22.0.0 · ray 2.55.1 · av 17.1.0
+#   python 3.11.18 · daft 0.7.2 · pylance(lance) 8.0.1 · pyarrow 22.0.0 · ray 2.48.0 · av 17.1.0
 #
 # 用法（先激活 conda base）:
 #   bash scripts/env/rebuild_xarch.sh                 # 建 xarch（已存在则报错，用 FORCE_RECREATE=1 覆盖）
@@ -18,7 +18,7 @@
 set -uo pipefail
 
 ENV_NAME="${ENV_NAME:-xarch}"
-PY_VER="${PY_VER:-3.10.20}"
+PY_VER="${PY_VER:-3.11.18}"
 if [[ -v PIP_ARGS ]]; then read -r -a PIP_ARGS <<< "$PIP_ARGS"; else PIP_ARGS=(-i https://mirrors.aliyun.com/pypi/simple/ --trusted-host mirrors.aliyun.com); fi
 
 echo "[rebuild-xarch] env=$ENV_NAME python=$PY_VER arch=$(uname -m)"
@@ -99,9 +99,9 @@ echo "[rebuild-xarch] 安装核心栈（daft/ray/lance/pyarrow/DJ 适配/媒体/
 set -e
 python -m pip install "${PIP_ARGS[@]}" \
   daft==0.7.2 \
-  ray==2.55.1 \
-  pylance==7.0.0 \
-  lance-namespace==0.7.7 \
+  ray==2.48.0 \
+  pylance==8.0.1 \
+  lance-namespace==0.8.6 \
   pyarrow==22.0.0 \
   pandas==2.3.3 \
   psutil==7.2.2 \
@@ -129,10 +129,7 @@ python -m pip install "${PIP_ARGS[@]}" \
 python -m pip install "${PIP_ARGS[@]}" --no-deps opencv-python==4.13.0.92
 set +e
 
-# ---- 媒体去重/场景库（best-effort：image_deduplicator / video 场景用；aarch64 上可能装不动）----
-echo "[rebuild-xarch] 安装 imagededup/scenedetect（best-effort）..."
-python -m pip install "${PIP_ARGS[@]}" imagededup==0.3.3.post2 scenedetect==0.7 \
-  || echo "[rebuild-xarch][WARN] imagededup/scenedetect 装失败——image_coco_audit/video 场景可能受影响，其余可跑。"
+# imagededup/scenedetect 不装：代码未使用；它们会拉入不匹配的 torchvision，并把 opencv 降到 4.11。
 
 # ---- 向量化栈 ----
 # 版本按 x86 freeze 真实值：transformers 4.49.0 / sentence-transformers 4.1.0 / torchcodec 0.14.0
@@ -145,8 +142,9 @@ python -m pip install "${PIP_ARGS[@]}" imagededup==0.3.3.post2 scenedetect==0.7 
 # 后自检**必检**（缺了整个 env 判失败）；② torchcodec（仅 video 解码用，aarch64 易失败）另起一段
 # best-effort，失败不牵连文本向量化。
 echo "[rebuild-xarch] 安装文本向量化栈（torch/transformers/st，vectorize 必需）..."
-python -m pip install "${PIP_ARGS[@]}" \
-  torch==2.12.0 \
+# 用 CPU 版 torch：GPU 环节均为占位，默认 wheel 在 ARM/x86 都会带约 2.9 GB 的 NVIDIA 库。
+python -m pip install "${PIP_ARGS[@]}" -f https://mirrors.aliyun.com/pytorch-wheels/cpu/ \
+  "torch==2.12.0+cpu" \
   transformers==4.49.0 \
   sentence-transformers==4.1.0 \
   safetensors==0.8.0 \
@@ -166,7 +164,7 @@ conda install -n "$ENV_NAME" -c conda-forge -y \
 echo "[rebuild-xarch] ===== 版本自检 ====="
 python - <<'PY'
 import importlib, sys
-want = {"daft": "0.7.2", "lance": "7.0.0", "pyarrow": "22.0.0", "numpy": "1.26.4"}
+want = {"daft": "0.7.2", "ray": "2.48.0", "lance": "8.0.1", "pyarrow": "22.0.0", "numpy": "1.26.4"}
 ok = True
 for m in ["daft", "ray", "lance", "pyarrow", "numpy", "av", "cv2", "data_juicer",
           "transformers", "sentence_transformers"]:

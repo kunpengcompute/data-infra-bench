@@ -567,6 +567,13 @@ def _real_op_active(dj_ops: str, env_var: str) -> bool:
 # policy 收口(非 stub)后走 official 真实现，缺模型 loud fail，独立于 use_official 全局开关。
 _OFFICIAL_ONLY_REAL_FILTERS = frozenset({"perplexity_filter"})
 
+# Daft 文本 pipeline 逐行解析的文本 filter（resolve_filter_fn 的文本分支 + 仅官方版为真的 filter）。
+# golden 据此要求正式 Daft 结果对这些 filter 带完整的运行期记录（filter_execution）。
+TEXT_FILTER_OPS = frozenset({
+    "text_length_filter", "alphanumeric_filter", "language_id_score_filter",
+    "character_repetition_filter", "words_num_filter",
+}) | _OFFICIAL_ONLY_REAL_FILTERS
+
 
 def _bind_params(base: Callable[..., Any], params: dict[str, Any] | None) -> Callable[[str], Any]:
     p = params or {}
@@ -586,6 +593,9 @@ def _bind_params(base: Callable[..., Any], params: dict[str, Any] | None) -> Cal
     def _fn(s: str, _base: Callable[..., Any] = base, _kw: dict[str, Any] = bound) -> Any:
         return _base(s, **_kw)
 
+    # 记录被绑定的真实实现，供结果记录和桩检查追溯。不用 __wrapped__：inspect.signature 会顺着它
+    # 拿到 base 的签名，UDF 包装据签名识别参数时就不再是单参函数。
+    _fn.volc_bound_impl = base
     return _fn
 
 

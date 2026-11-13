@@ -302,6 +302,7 @@ _HC_BASE_KEYS = ("sensor_index", "sensor_records", "sensor_failures", "sample_co
                  "failures", "projections", "lidar_support", "candidates", "trends", "events", "scene_stats",
                  "clips")
 _HC_MODEL_KEYS = ("descriptions", "embeddings", "query_results")
+_HC_STAGE_I_KEYS = ("scene_stats", "clips", "query_results")
 
 
 def _extract_ad_hardcase(
@@ -315,16 +316,29 @@ def _extract_ad_hardcase(
     H 描述与 384 维向量、I 回归集与检索结果。几何数值正确性交 check_ad_hardcase_oracle.py 对 devkit 比对。
     """
     model_chain = bool(run_result.get("model_chain"))
+    skip_i = bool(contract.get("hardcase_skip_stage_i"))   # 显式候选 pipeline_ad_hardcase_core：不跑 I、不读 I 表
     keys = _HC_BASE_KEYS + (_HC_MODEL_KEYS if model_chain else ())
+    if skip_i:
+        keys = tuple(k for k in keys if k not in _HC_STAGE_I_KEYS)
     v = {k: views.get(contract.get(f"{k}_output")) for k in keys}
     obs: dict[str, Any] = {"readable": all(x is not None for x in v.values()), "model_chain": model_chain}
+    if skip_i:
+        outs = set((run_result.get("lance_outputs") or {}))
+        obs["no_stage_i_ok"] = ("i_query" not in (run_result.get("stages_run") or [])
+                                and not outs & {"hc_scene_stats", "hc_regression_clips", "hc_query_results"}
+                                and run_result.get("stage_i_run") is False)
     scope = run_result.get("scope") or {}
     sensors = run_result.get("sensor_manifest") or {}
+    camera_sweeps = run_result.get("camera_sweep_manifest") or {}
     params = run_result.get("params") or {}
     obs["scope_frozen"] = bool(scope.get("frozen")) and bool(scope.get("scene_names_sha256"))
     obs["sensor_manifest_verified"] = bool(sensors.get("verified")) and bool(sensors.get("rollup_sha256"))
     obs["sensor_n_missing"] = sensors.get("n_missing")
     obs["sensor_rollup_committed"] = bool(sensors.get("rollup_committed"))
+    obs["camera_sweep_manifest_verified"] = bool(camera_sweeps.get("verified")) and bool(camera_sweeps.get("rollup_sha256"))
+    obs["camera_sweep_n_missing"] = camera_sweeps.get("n_missing")
+    obs["camera_sweep_rollup_committed"] = bool(camera_sweeps.get("rollup_committed"))
+    obs["camera_sweeps_match_index"] = bool(camera_sweeps.get("matches_index"))
     obs["stages_run"] = list(run_result.get("stages_run") or [])
     image_scope = run_result.get("image_scope") or "none"
     obs["image_scope"] = image_scope
@@ -401,16 +415,17 @@ def _extract_ad_hardcase(
         obs["trends_eq_candidates_ok"] = len(tr_tok) == len(set(tr_tok)) and set(tr_tok) == set(cd_tok)
         obs["events_eq_approaching_ok"] = bool(
             len(ev_tok) == len(set(ev_tok)) and set(ev_tok) == {t for t, s in zip(tr_tok, tr_st) if s == "approaching"})
-        # ---- I 回归集 ----
-        cl_tok = col("clips", "ann_token")
-        obs["split_values"] = sorted({str(x) for x in col("clips", "split")})
-        fresh = not bool(run_result.get("clip_checkpoint_preexisting"))
-        obs["clips_ok"] = bool(len(cl_tok) == len(set(cl_tok)) and set(cl_tok) <= set(ev_tok)
-                               and (set(cl_tok) == set(ev_tok) if fresh else True)
-                               and all(x for x in col("clips", "sensor_records")))
-        ss_scene = col("scene_stats", "scene_token")
-        obs["scene_stats_cover_scope"] = len(ss_scene) == int(scope.get("n_scenes") or -1)
-        # ---- J 相机帧：应解码集合 = 索引里的相机记录（keyframes 档只取关键帧），逐帧比对 + 失败不得静默 ----
+        # ---- I 回归集（core 候选不跑 I，跳过）----
+        if not skip_i:
+            cl_tok = col("clips", "ann_token")
+            obs["split_values"] = sorted({str(x) for x in col("clips", "split")})
+            fresh = not bool(run_result.get("clip_checkpoint_preexisting"))
+            obs["clips_ok"] = bool(len(cl_tok) == len(set(cl_tok)) and set(cl_tok) <= set(ev_tok)
+                                   and (set(cl_tok) == set(ev_tok) if fresh else True)
+                                   and all(x for x in col("clips", "sensor_records")))
+            ss_scene = col("scene_stats", "scene_token")
+            obs["scene_stats_cover_scope"] = len(ss_scene) == int(scope.get("n_scenes") or -1)
+        # ---- J 相机帧：应解码集合 = 索引里的相机记录（默认全部帧，keyframes 诊断档只取关键帧），逐帧比对 + 失败不得静默 ----
         cf_view = views.get(contract.get("camera_frames_output") or "")
         if image_scope != "none":
             obs["columns"][contract.get("camera_frames_output")] = _cols_of(cf_view)
@@ -435,6 +450,7 @@ def _extract_ad_hardcase(
                     vinfo = _vector_info_from_field(f)
             obs["embedding_vector"] = vinfo
             obs["embeddings_eq_events_ok"] = set(em_tok) == set(ev_tok) and len(em_tok) == len(set(em_tok))
+        if model_chain and not skip_i:
             q_name, q_rank, q_tok = (col("query_results", c) for c in ("query_name", "rank", "ann_token"))
             k = int(params.get("topk") or 0)
             want_q = [q[0] for q in (params.get("queries") or [])]
@@ -536,6 +552,99 @@ def _extract_ad_video_dataloader(
                 "exec_config": run_result.get("exec_config") or {}}
     except Exception as exc:  # noqa: BLE001
         open_errors["ad_video_dataloader"] = f"{type(exc).__name__}: {exc}"
+        return {"readable": False, "error": str(exc)}
+
+
+def _extract_ad_video_chain(
+    contract: Mapping[str, Any], run_result: Mapping[str, Any], open_errors: dict[str, str], root: str | None,
+) -> dict[str, Any]:
+    """视频处理 pipeline：不信记录的结论，重读入湖与各形状取帧的结果，重算绑定门，并重跑两段各自的 golden。"""
+    from runner.ad_video_chain import DATALOADER_ID, INGEST_ID, _dataloader_run, chain_coverage, chain_gates, route_agreement
+    from runner.ad_video_gop_dataloader import load_ingest_result
+    from runner.golden_acceptance import check_golden
+
+    steps = run_result.get("steps") or []
+    try:
+        golden = json.loads((Path(__file__).resolve().parents[1] / "configs" / "golden_acceptance.json")
+                            .read_text(encoding="utf-8"))
+        contracts = {p: {**golden["defaults"], **golden["pipelines"][p], "pipeline_id": p}
+                     for p in (INGEST_ID, DATALOADER_ID)}
+        ingest, dls, sub_errors = None, {}, []
+        for step in steps:
+            path = _resolve_path(str(step.get("result_json")), root)
+            if path is None:
+                raise FileNotFoundError(f"结果不可访问: {step.get('result_json')}")
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            if step.get("task") == INGEST_ID:
+                ingest = load_ingest_result(path)
+                run, sub = ingest, contracts[INGEST_ID]
+            elif step.get("task") == DATALOADER_ID:
+                run = _dataloader_run(raw)
+                dls[str(step.get("label") or step.get("shape"))] = run
+                sub = contracts[DATALOADER_ID]
+            else:
+                raise ValueError(f"未知步骤 {step.get('task')!r}")
+            sub_errors += check_golden(sub, extract_observed(run, sub, root=root))
+        if ingest is None:
+            raise ValueError("缺入湖结果")
+        required_paths = contract.get("video_chain_required_paths") or ()
+        checked = chain_gates(ingest, dls, contract.get("video_chain_required_shapes") or (), required_paths)
+        # 路线一致性从两边落盘表重算，不读父结果里的记录
+        agreement = route_agreement(dls, required_paths, resolve=lambda uri: _resolve_path(uri, root))
+        checked["gates"]["routes_identical"] = agreement["all_ok"]
+        checked["details"]["route_agreement"] = agreement
+        coverage = chain_coverage(dls)
+        scope = run_result.get("scope") or {}
+        checked["gates"]["coverage_record_matches"] = all(scope.get(k) == value for k, value in coverage.items())
+        checked["details"]["expected_coverage"] = coverage
+        checked["gates"]["bag_rollup_current"] = checked["gates"]["bag_rollup_current"] and \
+            scope.get("tier") == (ingest.get("scope") or {}).get("tier") and \
+            (run_result.get("fingerprints") or {}).get("bag_rollup_sha256") == \
+            (ingest.get("fingerprints") or {}).get("bag_rollup_sha256")
+        return {"readable": True, "gates": checked["gates"], "details": checked["details"], "sub_errors": sub_errors}
+    except Exception as exc:  # noqa: BLE001
+        open_errors["ad_video_chain"] = f"{type(exc).__name__}: {exc}"
+        return {"readable": False, "error": str(exc)}
+
+
+def _extract_ad_hardcase_video(
+    contract: Mapping[str, Any], run_result: Mapping[str, Any], open_errors: dict[str, str], root: str | None,
+) -> dict[str, Any]:
+    """难例挖掘 + 视频取帧联合产线：按记录的冻结清单与各次 S3 运行重新对拍（重新解码 oracle），再读 matrix 表。"""
+    from runner.ad_hardcase_video import cross_route_check, load_json, matrix_facts
+
+    freeze_json = (run_result.get("request_freeze") or {}).get("freeze_json")
+    runs = run_result.get("runs") or []
+    matrix_uri = (run_result.get("lance_outputs") or {}).get(contract.get("hardcase_video_output") or "")
+    paths = [_resolve_path(str(p), root) for p in [freeze_json, matrix_uri] + [r.get("result_json") for r in runs]]
+    if not freeze_json or not runs or not matrix_uri or any(p is None for p in paths):
+        return {"readable": False, "error": "缺冻结记录 / 运行结果 / matrix 表，或路径不可访问"}
+    try:
+        freeze_path = paths[0]
+        loaded = [(r["label"], load_json(p)) for r, p in zip(runs, paths[2:])]
+        s1 = run_result.get("s1") or {}
+        s1_paths = [_resolve_path(str(s1[k]), root) if s1.get(k) else None
+                    for k in ("result_json", "oracle_report_json")]
+        checked = cross_route_check(load_json(freeze_path), freeze_path.parent, loaded,
+                                    hardcase_result=load_json(s1_paths[0]) if s1_paths[0] else None,
+                                    s1_oracle_report=load_json(s1_paths[1]) if s1_paths[1] else None, root=root,
+                                    return_matrix=True,
+                                    require_paths=contract.get("hardcase_video_required_paths") or (),
+                                    require_runners=contract.get("hardcase_video_required_runners") or (),
+                                    b_lance_version=contract.get("hardcase_video_b_lance_version") or "8.0.1")
+        checked, recomputed = checked
+        version = (run_result.get("lance_output_versions") or {}).get(contract["hardcase_video_output"])
+        facts = matrix_facts(paths[1], version, int(checked["scope"]["n_targets"]),
+                             [f"{r}:{p}" for r in contract.get("hardcase_video_required_runners") or ()
+                              for p in contract.get("hardcase_video_required_paths") or ()],
+                             recomputed=recomputed)
+        import lance
+        return {"readable": True, "gates": checked["gates"]["gates"], "details": checked["gates"]["details"],
+                "matrix": facts, "scope": checked["scope"],
+                # 列清单取自与被核矩阵同一个记录版本，之后追加的版本不影响本次证据
+                "columns": {contract["hardcase_video_output"]: lance.dataset(str(paths[1]), version=version).schema.names}}
+    except Exception as exc:  # noqa: BLE001
+        open_errors["ad_hardcase_video"] = f"{type(exc).__name__}: {exc}"
         return {"readable": False, "error": str(exc)}
 
 
@@ -701,9 +810,25 @@ def extract_observed(
     if contract.get("video_dataloader_output"):
         observed["ad_video_dataloader"] = _extract_ad_video_dataloader(contract, run_result, open_errors, root)
 
+    if contract.get("video_chain_output"):
+        observed["ad_video_chain"] = _extract_ad_video_chain(contract, run_result, open_errors, root)
+
+    # --- 难例挖掘 + 视频取帧联合产线：冻结清单 + 跨路线逐目标重新对拍 ---
+    if contract.get("hardcase_video_output"):
+        observed["ad_hardcase_video"] = _extract_ad_hardcase_video(contract, run_result, open_errors, root)
+
     # --- AD hardcase：6 表守恒/子集/枚举（几何正确性由 devkit oracle 另验）---
     if contract.get("hardcase_output"):
         observed["ad_hardcase"] = _extract_ad_hardcase(contract, views, open_errors, run_result)
+    if contract.get("hardcase_query_output"):
+        # 独立 I 候选：从落盘表重算（不信任 run_result.gates 自报）
+        from runner.ad_hardcase_query import query_gates
+        try:
+            observed["ad_hardcase_query"] = {"readable": True, "gates": query_gates(run_result),
+                                             "model_chain": bool(run_result.get("model_chain"))}
+        except Exception as exc:  # noqa: BLE001
+            open_errors["ad_hardcase_query"] = f"{type(exc).__name__}: {exc}"
+            observed["ad_hardcase_query"] = {"readable": False}
 
     # --- filter 计数透传 ---
     if "filter_kept" in run_result:

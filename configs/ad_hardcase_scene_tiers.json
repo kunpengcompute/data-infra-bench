@@ -1,5 +1,5 @@
 {
- "_note": "AD hardcase 正式范围（runner/ad_hardcase.load_tier 只认这里）。由 scripts/data/gen_ad_hardcase_scene_tiers.py 从 devkit 官方 split 生成，勿手改 scene_names；sensor_rollup_sha256 = freeze_ad_hardcase_sensors.py 冻结的范围内 12 路关键帧文件 rollup，非空时每次运行强制一致。",
+ "_note": "AD hardcase 正式范围（runner/ad_hardcase.load_tier 只认这里）。由 scripts/data/gen_ad_hardcase_scene_tiers.py 从 devkit 官方 split 生成，勿手改 scene_names；sensor_rollup_sha256 = freeze_ad_hardcase_sensors.py 冻结的范围内 12 路关键帧文件 rollup，camera_sweeps_rollup_sha256 = 同一脚本冻结的范围内相机 sweeps 文件 rollup（J 全帧用），非空时每次运行强制一致。",
  "source": "nuscenes-devkit==1.2.0 nuscenes.utils.splits",
  "selection": {
   "all": "train+val (850)",
@@ -13,6 +13,7 @@
      "n_scenes": 10,
      "names_sha256": "ee1bf608e29bfe23d474d1549bc5d1c81d0a07a18ea09c1725c472a788b6479d",
      "sensor_rollup_sha256": "045eabab6fad7f2d0dc926cb2295a4bdc7e7a94d3ecdc5568533b114b8753143",
+     "camera_sweeps_rollup_sha256": null,
      "scene_names": [
       "scene-0061",
       "scene-0103",
@@ -30,6 +31,7 @@
      "n_scenes": 100,
      "names_sha256": "a59a20bf891f53d54cb3d21380c1dfbe19309f07aa71ccda86783cf677f8a2eb",
      "sensor_rollup_sha256": null,
+     "camera_sweeps_rollup_sha256": null,
      "scene_names": [
       "scene-0001",
       "scene-0010",
@@ -137,6 +139,7 @@
      "n_scenes": 850,
      "names_sha256": "4ca29bb77d3b3a401815dab6c5c2fff4a4b55521004365b42153a176032a98d8",
      "sensor_rollup_sha256": null,
+     "camera_sweeps_rollup_sha256": null,
      "scene_names": [
       "scene-0001",
       "scene-0002",
@@ -998,6 +1001,7 @@
      "n_scenes": 10,
      "names_sha256": "ee1bf608e29bfe23d474d1549bc5d1c81d0a07a18ea09c1725c472a788b6479d",
      "sensor_rollup_sha256": "045eabab6fad7f2d0dc926cb2295a4bdc7e7a94d3ecdc5568533b114b8753143",
+     "camera_sweeps_rollup_sha256": "766c40f6c4a0cd2d9834db415ef31e6965807a2dfcfef3aaf8cdbbfc31534d7f",
      "scene_names": [
       "scene-0061",
       "scene-0103",

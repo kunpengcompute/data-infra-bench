@@ -9,7 +9,7 @@
 #   1. 显式 $PY（齐全就用）
 #   2. 机器本地缓存 .volc_py.local（gitignored；命中直接用，跳过扫描）
 #   3. 扫全机 conda env，选 daft/lance/pyarrow 齐全的；**优先版本对齐 pin**
-#      (daft 0.7.2 / lance 7.0.0 / pyarrow 22.0.0)，无对齐则取任一齐全的
+#      (daft 0.7.2 / lance 8.0.1 / pyarrow 22.0.0)，无对齐则取任一齐全的
 #   命中后写缓存，下次秒中。
 #
 # 版本口径来自 deploy/benchmark_env_pins.yml（x86 实跑、11/11 golden 通过的版本）。
@@ -19,7 +19,7 @@ set -uo pipefail
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
 CACHE="${VOLC_PY_CACHE:-$REPO/.volc_py.local}"
 WANT_DAFT="${VOLC_WANT_DAFT:-0.7.2}"
-WANT_LANCE="${VOLC_WANT_LANCE:-7.0.0}"
+WANT_LANCE="${VOLC_WANT_LANCE:-8.0.1}"
 WANT_PA="${VOLC_WANT_PA:-22.0.0}"
 WANT_AV="${VOLC_WANT_AV:-17.1.0}"   # av 区分 daft 主线(xarch=17) vs DJ 基线(xdj=11)——不能拿 xdj 跑主线
 WANT_NUMPY="${VOLC_WANT_NUMPY:-1.26.4}"  # numpy 必须 1.26.4：>=2 会让 Daft 0.7.2 的 copy=False 崩

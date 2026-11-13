@@ -30,8 +30,8 @@ if str(_REPO_ROOT) not in sys.path:
 
 # 同 bench_capture.sh 的线程钉死口径：必须在 numpy 首次 import 前设。OpenBLAS 线程池调用后自旋
 # (blas_thread_server)，不钉时会吃掉大量进程 CPU 采样，Rust 占比归因失真。显式设置优先。
-_THREAD_ENV = ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS",
-               "NUMEXPR_NUM_THREADS", "VECLIB_MAXIMUM_THREADS")   # 与 bench_capture.sh / perf_lock 要求一致
+_THREAD_ENV = ("OPENBLAS_NUM_THREAD", "OMP_NUM_THREAD", "MKL_NUM_THREAD",
+               "NUMEXPR_NUM_THREAD", "VECLIB_MAXIMUM_THREAD")   # 与 bench_capture.sh / perf_lock 要求一致
 for _k in _THREAD_ENV:
     os.environ.setdefault(_k, "1")
 
@@ -69,8 +69,13 @@ def main() -> int:
     ap.add_argument("--use-ray", action="store_true", help="daft_ray（正式跑数）；不加 = 单机 native runner（perf 归因）")
     ap.add_argument("--ray-num-cpus", type=int, default=None)
     ap.add_argument("--result-json", default=None, help="golden run_result（check_golden_acceptance --core-set deep_extension）")
+    ap.add_argument("--skip-stage-i", action="store_true",
+                    help="显式候选 pipeline_ad_hardcase_core@v1：只跑 A–H（+J），不跑 I；I 用 run_ad_hardcase_query.py 另行完成。"
+                         "默认不加 = v1 原样 inline 跑 A–I")
     ap.add_argument("--metrics-json", default=None)
     args = ap.parse_args()
+    if args.skip_stage_i and args.checkpoint_uri:
+        ap.error("--skip-stage-i 不跑 I，不接受 --checkpoint-uri（checkpoint 属于 run_ad_hardcase_query.py）")
 
     # H 阶段 embedding UDF 跑在独立进程（避 torch×Daft Rust 线程段错误），模型在窗口内重新加载；
     # 加载探针须在 Ray 启动前设好才能被 worker 及其子进程继承（runner 用它把加载与推理分开计时）
@@ -79,14 +84,14 @@ def main() -> int:
                           str(Path(args.out_dir).resolve() / "_work" / "model_load_diag.jsonl"))
     import daft
     if args.use_ray:  # 必须在任何 daft 执行前设 RayRunner（同 run_two_layer_video）
-        if args.ray_num_cpus:
+        from runner.ray_profile import effective_ray_cpus, ray_init_args
+        ray_cpus = effective_ray_cpus(args.ray_num_cpus)
+        if ray_cpus:
             import ray
-            if ray.is_initialized() and int(ray.cluster_resources().get("CPU", 0) or 0) > int(args.ray_num_cpus):
+            if ray.is_initialized() and int(ray.cluster_resources().get("CPU", 0) or 0) > ray_cpus:
                 ray.shutdown()
             if not ray.is_initialized():
-                ray.init(address="local", num_cpus=int(args.ray_num_cpus),
-                         ignore_reinit_error=True, include_dashboard=False,
-                         _temp_dir=(os.environ.get("VOLC_RAY_TEMP_DIR") or None))
+                ray.init(address="local", ignore_reinit_error=True, include_dashboard=False, **ray_init_args(ray_cpus))
             daft.set_runner_ray()
         else:
             daft.set_runner_ray(address="local")
@@ -104,13 +109,15 @@ def main() -> int:
                               scope_config=args.scope_config or DEFAULT_SCOPE_CONFIG,
                               verify_sensors=args.verify_sensors, verify_workers=args.verify_workers,
                               partitions=args.partitions, model_chain=not args.no_model,
-                              checkpoint_uri=args.checkpoint_uri, camera_backend=args.camera_backend)
+                              checkpoint_uri=args.checkpoint_uri, camera_backend=args.camera_backend,
+                              run_stage_i=not args.skip_stage_i)
     metrics["runner"] = "daft_ray" if args.use_ray else "daft_native"
     metrics["ray_num_cpus"] = args.ray_num_cpus
     metrics["thread_env"] = {k: os.environ.get(k) for k in _THREAD_ENV}
     metrics["cache_state"] = args.cache_state
     from runner.perf_lock import evaluate_perf_lock
-    task_path = "tasks/pipeline_ad_hardcase_nuscenes.json"
+    pid = "pipeline_ad_hardcase_core" if args.skip_stage_i else "pipeline_ad_hardcase_nuscenes"
+    task_path = f"tasks/{pid}.json"
     metrics["perf_lock"] = evaluate_perf_lock(
         args.perf_lock_profile, cluster_profile={"ray_num_cpus": args.ray_num_cpus, "partitions": args.partitions},
         task=json.loads((_REPO_ROOT / task_path).read_text(encoding="utf-8")), task_path=task_path,
@@ -120,7 +127,7 @@ def main() -> int:
     if args.result_json:
         Path(args.result_json).parent.mkdir(parents=True, exist_ok=True)
         Path(args.result_json).write_text(json.dumps(
-            {"pipeline_ad_hardcase_nuscenes": metrics["run_result"]}, ensure_ascii=False, indent=2), encoding="utf-8")
+            {pid: metrics["run_result"]}, ensure_ascii=False, indent=2), encoding="utf-8")
     if args.metrics_json:
         Path(args.metrics_json).parent.mkdir(parents=True, exist_ok=True)
         Path(args.metrics_json).write_text(json.dumps(metrics, ensure_ascii=False, indent=2), encoding="utf-8")

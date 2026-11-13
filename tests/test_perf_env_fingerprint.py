@@ -7,7 +7,7 @@ from scripts.ops import perf_env_fingerprint as fp
 def test_collect_has_core_keys():
     d = fp.collect()
     for k in ("arch", "logical_cores", "python_version", "pkg_numpy", "blas",
-              "OMP_NUM_THREADS", "governor", "mem_total_gb_tier",
+              "OMP_NUM_THREAD", "governor", "mem_total_gb_tier",
               "pkg_data_juicer", "pkg_av_has_open", "pkg_av_codec_close"):
         assert k in d
 
@@ -28,14 +28,14 @@ def test_diff_flags_hard_vs_soft():
     b = dict(a)
     b["pkg_daft"] = "9.9.9"        # 硬性
     b["pkg_data_juicer"] = "9.9.9" # 硬性
-    b["OMP_NUM_THREADS"] = "999"   # 硬性
+    b["OMP_NUM_THREAD"] = "999"   # 硬性
     b["pkg_av_has_open"] = "NO"     # 硬性
     b["logical_cores"] = (a["logical_cores"] or 0) + 64  # 软性
     b["numa_nodes"] = (a["numa_nodes"] or 1) + 4         # 软性
     d = fp.diff(a, b)
     hard = {k for k, _, _ in d["hard"]}
     soft = {k for k, _, _ in d["soft"]}
-    assert {"pkg_daft", "pkg_data_juicer", "OMP_NUM_THREADS", "pkg_av_has_open"} <= hard
+    assert {"pkg_daft", "pkg_data_juicer", "OMP_NUM_THREAD", "pkg_av_has_open"} <= hard
     assert {"logical_cores", "numa_nodes"} <= soft
     assert "logical_cores" not in hard
 

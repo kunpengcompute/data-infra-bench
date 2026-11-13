@@ -136,6 +136,9 @@ def _copy_runner_facts(entry: dict[str, Any], metrics: Mapping[str, Any]) -> Non
         entry["columns"] = dict(metrics["columns"])
     if isinstance(metrics.get("vector_columns"), Mapping):
         entry["vector_columns"] = dict(metrics["vector_columns"])
+    if isinstance(metrics.get("filter_execution"), list):
+        # 每个 filter 的实际执行方式与实现来源；golden 据此拒绝运行期用了桩的结果
+        entry["filter_execution"] = [dict(x) for x in metrics["filter_execution"] if isinstance(x, Mapping)]
 
     fingerprints: dict[str, Any] = {}
     if isinstance(metrics.get("fingerprints"), Mapping):
@@ -242,6 +245,9 @@ def build_run_manifest_entry(
         elif len(outputs) == 1:
             entry["primary_output"] = next(iter(outputs))
 
+    if result_doc and result_doc.get("engine_id"):
+        # golden 据此区分 Daft / DJ 结果（是否须带运行期 filter 记录）；无 result_doc 的手工条目不写
+        entry["engine_id"] = str(result_doc["engine_id"])
     _copy_runner_facts(entry, metrics)
     if isinstance(metrics.get("fixture_bundle"), Mapping):
         fb = metrics["fixture_bundle"]

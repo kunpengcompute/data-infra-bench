@@ -17,7 +17,7 @@ import time
 from collections import Counter
 from typing import Any, Iterable, Mapping
 
-_LOADS_THIS_PROC: dict[str, int] = {}
+_LOAD_THIS_PROC: dict[str, int] = {}
 
 
 def _rss_mb() -> float:
@@ -45,12 +45,12 @@ def emit_model_load(model_name: str, t_load_s: float, rss_before: float, rss_aft
     """记一次**真实模型加载**（gated VOLC_MODEL_LOAD_DIAG；未设则零开销 no-op）。"""
     if not os.environ.get("VOLC_MODEL_LOAD_DIAG"):
         return
-    global _LOADS_THIS_PROC
-    _LOADS_THIS_PROC[model_name] = _LOADS_THIS_PROC.get(model_name, 0) + 1
+    global _LOAD_THIS_PROC
+    _LOAD_THIS_PROC[model_name] = _LOAD_THIS_PROC.get(model_name, 0) + 1
     rec = {
         "pid": os.getpid(),
         "model_name": model_name,
-        "load_seq_in_proc": _LOADS_THIS_PROC[model_name],   # >1 = 同进程重复加载(lru_cache 失效)
+        "load_seq_in_proc": _LOAD_THIS_PROC[model_name],   # >1 = 同进程重复加载(lru_cache 失效)
         "t_load_s": round(float(t_load_s), 4),
         "rss_before_mb": rss_before,
         "rss_after_mb": rss_after,

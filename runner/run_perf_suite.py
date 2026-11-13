@@ -28,6 +28,7 @@ from runner.dj_native import run_datajuicer_native  # noqa: E402
 from runner.env_metadata import collect_env_metadata, rusage_delta, rusage_snapshot  # noqa: E402
 from runner.input_loader import resolve_task_input  # noqa: E402
 from runner.perf_lock import evaluate_perf_lock  # noqa: E402
+from runner.ray_profile import apply_profile_parallelism, udf_concurrency_for  # noqa: E402
 from runner.media_derived import configure_media_derived_run  # noqa: E402
 
 # ⚠️ 不要在顶层 import pipeline_builder：它顶层 `import daft`，而 DJ baseline 跑在 xdj 环境里，
@@ -61,6 +62,26 @@ class RunContext:
     out_dir: str
 
 
+def _apply_profile_udf_concurrency(task: dict[str, Any]) -> dict[str, Any] | None:
+    """档位固定 UDF 并发时，按任务可能打开的 actor 池数分配实例数。显式设置的环境变量优先。
+
+    string mapper 与去重 key 都走 _make_mapper_udf，各开一个池；向量 mapper 不接并发；相邻 mapper
+    融合后池会更少，这里按上界算，保证 actor 总数不超过档位值。
+    """
+    from runner.parallelism_policy import pipeline_spec_from_steps
+
+    ops = pipeline_spec_from_steps(task.get("pipeline") or []).ops
+    pools = sum(1 for op in ops if op.category in ("mapper", "deduplicator") and not op.is_vector_emit)
+    rows = (task.get("input") or {}).get("rows")
+    concurrency = udf_concurrency_for(pools, rows if isinstance(rows, int) else None)
+    if concurrency is None:
+        return None
+    os.environ.setdefault("VOLC_UDF_CONCURRENCY", str(concurrency))
+    os.environ.setdefault("VOLC_UDF_USE_PROCESS", "1")
+    return {"mapper_pools": pools, "concurrency": int(os.environ["VOLC_UDF_CONCURRENCY"]),
+            "use_process": os.environ["VOLC_UDF_USE_PROCESS"] == "1"}
+
+
 def _cluster_profile(task: Dict[str, Any], cli_profile: Dict[str, Any] | None) -> Dict[str, Any]:
     """
     合并默认 cluster 配置、task.engine_overrides 与 CLI 传入的 profile。
@@ -73,6 +94,7 @@ def _cluster_profile(task: Dict[str, Any], cli_profile: Dict[str, Any] | None) -
         "materialize_policy": "end",
     }
     profile.update(dict(task.get("engine_overrides") or {}))
+    profile = apply_profile_parallelism(profile)
     if cli_profile:
         profile.update(cli_profile)
     return profile
@@ -252,6 +274,8 @@ def main() -> None:
     _apply_rec = (_pshadow(task, cluster_profile, ctx.engine_id, env_meta.get("arch")) or {}).get("recommended")
     cluster_profile, result["parallelism_apply"] = apply_parallelism(
         cluster_profile, _apply_rec, enabled=apply_enabled_rules())
+    if ctx.engine_id == "daft_ray":
+        result["udf_parallelism"] = _apply_profile_udf_concurrency(task)
     _ru_before = rusage_snapshot()
     try:
         metrics = run_task(task, ctx.engine_id, cluster_profile)

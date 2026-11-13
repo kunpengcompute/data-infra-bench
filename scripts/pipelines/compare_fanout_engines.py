@@ -94,15 +94,16 @@ def main() -> int:
 
     if args.use_ray:  # 必须在任何 daft 执行前设 RayRunner（与 audio 同口径，并行度可控）
         import daft
-        if args.ray_num_cpus:  # strict：硬限 Ray 核预算（跨机 apples-to-apples）
+        from runner.ray_profile import effective_ray_cpus, ray_init_args
+        ray_cpus = effective_ray_cpus(args.ray_num_cpus)
+        if ray_cpus:  # strict：硬限 Ray 核预算（跨机 apples-to-apples）
             import ray
             if ray.is_initialized():
                 cur = int(ray.cluster_resources().get("CPU", 0) or 0)
-                if cur > int(args.ray_num_cpus):
+                if cur > ray_cpus:
                     ray.shutdown()
             if not ray.is_initialized():
-                ray.init(address="local", num_cpus=int(args.ray_num_cpus),
-                         ignore_reinit_error=True, include_dashboard=False)
+                ray.init(address="local", ignore_reinit_error=True, include_dashboard=False, **ray_init_args(ray_cpus))
             daft.set_runner_ray()
         else:
             daft.set_runner_ray(address="local")

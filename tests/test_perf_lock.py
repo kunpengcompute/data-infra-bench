@@ -17,12 +17,12 @@ def _ctx(**overrides):
         "virtualization": "baremetal",
         "ulimit_nofile": {"soft": 65536, "hard": 65536},
         "thread_env": {
-            "OMP_NUM_THREADS": "1",
-            "OPENBLAS_NUM_THREADS": "1",
-            "MKL_NUM_THREADS": "1",
-            "NUMEXPR_NUM_THREADS": "1",
-            "VECLIB_MAXIMUM_THREADS": "1",
-            "RAYON_NUM_THREADS": "1",
+            "OMP_NUM_THREAD": "1",
+            "OPENBLAS_NUM_THREAD": "1",
+            "MKL_NUM_THREAD": "1",
+            "NUMEXPR_NUM_THREAD": "1",
+            "VECLIB_MAXIMUM_THREAD": "1",
+            "RAYON_NUM_THREAD": "1",
         },
     }
     base.update(overrides)
@@ -89,11 +89,11 @@ def test_fair_e2e_fails_on_wrong_mode_and_budget():
 
 def test_thread_env_and_output_rows_are_hard_failures():
     bad_ctx = _ctx(thread_env={
-        "OMP_NUM_THREADS": "8",
-        "OPENBLAS_NUM_THREADS": "1",
-        "MKL_NUM_THREADS": "1",
-        "NUMEXPR_NUM_THREADS": "1",
-        "VECLIB_MAXIMUM_THREADS": "1",
+        "OMP_NUM_THREAD": "8",
+        "OPENBLAS_NUM_THREAD": "1",
+        "MKL_NUM_THREAD": "1",
+        "NUMEXPR_NUM_THREAD": "1",
+        "VECLIB_MAXIMUM_THREAD": "1",
     })
     block = evaluate_perf_lock(
         "fair_e2e",
@@ -162,9 +162,9 @@ def test_env_only_still_catches_thread_and_governor():
     block = evaluate_perf_lock(
         "fair_e2e",
         lock_context=_ctx(governor="powersave",
-                           thread_env={"OMP_NUM_THREADS": "8", "OPENBLAS_NUM_THREADS": "1",
-                                       "MKL_NUM_THREADS": "1", "NUMEXPR_NUM_THREADS": "1",
-                                       "VECLIB_MAXIMUM_THREADS": "1"}),
+                           thread_env={"OMP_NUM_THREAD": "8", "OPENBLAS_NUM_THREAD": "1",
+                                       "MKL_NUM_THREAD": "1", "NUMEXPR_NUM_THREAD": "1",
+                                       "VECLIB_MAXIMUM_THREAD": "1"}),
         env_only=True,
     )
     codes = {v["code"] for v in block["violations"]}

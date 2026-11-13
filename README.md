@@ -30,6 +30,15 @@ TPC-H covers. This benchmark provides a shared, explainable yardstick:
 - **Explainable** — end-to-end cost is attributed down to the business stage and
   the individual operator.
 
+## Current implementation updates
+
+- Select available Daft expressions or UDFs with `operator_mode=native/udf`, with optional per-operator overrides. Official-library UDFs can coexist with native expressions.
+- Materialize actual output columns before reporting rows. Results include row counts, column statistics and bounded previews; approximate comparisons report differences without requiring identical row counts.
+- MinHash component propagation stays on the active Ray runner by default. A local subprocess is an explicit diagnostic option.
+- New opt-in candidates cover DJ-aligned text cleaning/chunking, observable audio preparation, source-timeline video splitting, document-batched PDF processing and independently configured Lance optimization builds.
+
+See [execution and comparison](docs/ops/NATIVE_EXECUTION.md) and [candidate commands](docs/ops/CORE_CANDIDATES.md). These are functional implementations; representative target-scale performance is reported only after running the selected workload.
+
 ## Engines
 
 | Engine id | What it is |

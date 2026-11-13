@@ -24,8 +24,8 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
-_THREAD_ENV = ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS",
-               "NUMEXPR_NUM_THREADS", "VECLIB_MAXIMUM_THREADS")
+_THREAD_ENV = ("OPENBLAS_NUM_THREAD", "OMP_NUM_THREAD", "MKL_NUM_THREAD",
+               "NUMEXPR_NUM_THREAD", "VECLIB_MAXIMUM_THREAD")
 for _k in _THREAD_ENV:
     os.environ.setdefault(_k, "1")
 
@@ -59,11 +59,12 @@ def main() -> int:
 
     import daft
     if args.use_ray:
-        if args.ray_num_cpus:
+        from runner.ray_profile import effective_ray_cpus, ray_init_args
+        ray_cpus = effective_ray_cpus(args.ray_num_cpus)
+        if ray_cpus:
             import ray
             if not ray.is_initialized():
-                ray.init(address="local", num_cpus=int(args.ray_num_cpus), ignore_reinit_error=True,
-                         include_dashboard=False, _temp_dir=(os.environ.get("VOLC_RAY_TEMP_DIR") or None))
+                ray.init(address="local", ignore_reinit_error=True, include_dashboard=False, **ray_init_args(ray_cpus))
             daft.set_runner_ray()
         else:
             daft.set_runner_ray(address="local")

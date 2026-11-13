@@ -22,11 +22,11 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
   echo "[perf-lock] 警告：未 source 运行，线程锁不会保留到你的 shell。请用：source $0" >&2
 fi
 
-PLP_THREADS=4
+PLP_THREAD=4
 PLP_OUT=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --threads) PLP_THREADS="$2"; shift 2;;
+    --threads) PLP_THREAD="$2"; shift 2;;
     --out) PLP_OUT="$2"; shift 2;;
     *) echo "[perf-lock] 未知参数: $1" >&2; shift;;
   esac
@@ -34,13 +34,13 @@ done
 [[ -z "$PLP_OUT" ]] && PLP_OUT="perf_env_$(uname -m).json"
 
 # 1) 线程锁（benchmark 旋钮，两机一致；非机器机密，可入库）
-export OMP_NUM_THREADS="$PLP_THREADS"
-export OPENBLAS_NUM_THREADS="$PLP_THREADS"
-export MKL_NUM_THREADS="$PLP_THREADS"
-export NUMEXPR_NUM_THREADS="$PLP_THREADS"
-export RAYON_NUM_THREADS="$PLP_THREADS"      # lance/daft rust 侧
+export OMP_NUM_THREAD="$PLP_THREAD"
+export OPENBLAS_NUM_THREAD="$PLP_THREAD"
+export MKL_NUM_THREAD="$PLP_THREAD"
+export NUMEXPR_NUM_THREAD="$PLP_THREAD"
+export RAYON_NUM_THREAD="$PLP_THREAD"      # lance/daft rust 侧
 export TOKENIZERS_PARALLELISM="false"
-echo "[perf-lock] 线程锁 = $PLP_THREADS (OMP/OPENBLAS/MKL/NUMEXPR/RAYON), TOKENIZERS_PARALLELISM=false"
+echo "[perf-lock] 线程锁 = $PLP_THREAD (OMP/OPENBLAS/MKL/NUMEXPR/RAYON), TOKENIZERS_PARALLELISM=false"
 
 # 2) 只读探测 + 告警（需 root 的改动只给命令，不自动执行）
 _gov="$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null || echo unknown)"
@@ -56,7 +56,7 @@ _numa="$(ls -d /sys/devices/system/node/node[0-9]* 2>/dev/null | wc -l)"
 echo "[perf-lock] NUMA 节点=$_numa（>1 建议 numactl --cpunodebind=0 --membind=0 跑，两机一致）"
 echo "[perf-lock] 冷/热缓存：冷跑前 'sync; echo 3 | sudo tee /proc/sys/vm/drop_caches'，或统一预热一轮丢弃"
 
-# 3) 采集指纹（锁好线程后采，指纹里 *_NUM_THREADS 即锁值）
+# 3) 采集指纹（锁好线程后采，指纹里 *_NUM_THREAD 即锁值）
 python3 "$(dirname "${BASH_SOURCE[0]}")/perf_env_fingerprint.py" --out "$PLP_OUT" >/dev/null
 echo "[perf-lock] 指纹 -> $PLP_OUT（两机各跑后用 --check 对比）"
 

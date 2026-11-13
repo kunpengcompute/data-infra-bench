@@ -183,7 +183,7 @@ def document_status_of(*, doc_level_failure: bool, n_chunks: int, has_entity_fai
 
 
 # ============================================================================
-# 纯逻辑：单文档产物组装（extract 结果 → 5 表行；不做 IO）
+# 纯逻辑：单文档产物组装（extract 结果 → 6 表行；不做 IO）
 # ============================================================================
 def assemble_document(
     *,
@@ -194,7 +194,7 @@ def assemble_document(
     embedder: Callable[[str], list[float]],
     chunk_size: int = DEFAULT_CHUNK_SIZE,
 ) -> dict[str, list[dict]]:
-    """把一份 PDF 的抽取结果组装成 5 表行。
+    """把一份 PDF 的抽取结果组装成 6 表行。
 
     page_extractions: 每页 {page_index,width,height,body_text,ocr_text,ocr_available,render_ok,blocks}
       blocks: [{bbox:[4], text, (可选)text_source}]（文本层或已换算 points 的 OCR 块）。
@@ -493,19 +493,22 @@ def _project(rows: list[Mapping[str, Any]], schema) -> list[dict]:
     return [{k: r.get(k) for k in names} for r in rows]
 
 
-def write_pdf_table(rows: list[Mapping[str, Any]], uri: str, table: str) -> None:
+def write_pdf_table(rows: list[Mapping[str, Any]], uri: str, table: str, *, mode: str = "overwrite") -> None:
     """写一张 PDF 派生 Lance（真替换 overwrite；空表也写带 schema，供 golden 回读）。"""
     import lance
     import pyarrow as pa
     schema = _schemas()[table]
-    _clean_lance_for_overwrite(uri)
+    if mode not in {"overwrite", "append"}:
+        raise ValueError(f"unsupported PDF table mode: {mode}")
+    if mode == "overwrite":
+        _clean_lance_for_overwrite(uri)
     Path(uri).parent.mkdir(parents=True, exist_ok=True)
     tbl = pa.Table.from_pylist(_project(list(rows or []), schema), schema=schema)
-    lance.write_dataset(tbl, uri, mode="overwrite")
+    lance.write_dataset(tbl, uri, mode=mode)
 
 
 # ============================================================================
-# 编排：run_two_layer_pdf —— 产 5 表 + golden run_result
+# 编排：run_two_layer_pdf —— 产 6 表 + golden run_result
 # ============================================================================
 def _default_embedder(text: str) -> list[float]:
     """默认真实 MiniLM-384 句向量（core 向量必真，缺库/模型 loud fail，非 stub）。"""
@@ -517,6 +520,69 @@ def _out_uri(out_dir: str, table: str) -> str:
     return str(Path(out_dir) / f"{table}.lance")
 
 
+def _source_id_of(row: Mapping[str, Any]) -> str:
+    source_id = str(row.get("source_id") or row.get("sample_id") or row.get("object_id") or "").strip()
+    # 冻结键缺失 → 用 file_path 的 basename 作 source_id（loud：合同要求 manifest 稳定键，
+    # 此处仅退让保证不崩；正式 fixture 须带 sample_id/source_id）。
+    return source_id or Path(str(row.get("file_path") or "")).name or str(row.get("file_path") or "")
+
+
+def pdf_content_identity(rows: list[dict]) -> dict[str, Any]:
+    """Opt-in content binding; run before timed processing, never silently substitute IDs."""
+    files = []
+    seen = set()
+    for row in rows:
+        sid = _source_id_of(row)
+        if sid in seen:
+            raise ValueError(f"duplicate PDF source ID: {sid}")
+        seen.add(sid)
+        path = Path(row["file_path"])
+        h = hashlib.sha256()
+        with path.open("rb") as f:
+            for chunk in iter(lambda: f.read(1 << 20), b""):
+                h.update(chunk)
+        files.append({"source_id": sid, "bytes": path.stat().st_size, "sha256": h.hexdigest()})
+    files.sort(key=lambda r: r["source_id"])
+    digest = hashlib.sha256(json.dumps(files, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+    return {"sha256": digest, "files": files}
+
+
+def _process_document(row: Mapping[str, Any], *, embedder: Callable[[str], list[float]], chunk_size: int,
+                      ocr_dpi: int, ocr_lang: str, enable_ocr: bool) -> dict[str, list[dict]]:
+    file_path = str(row.get("file_path") or "")
+    page_exts, doc_failure = extract_pdf_document(file_path, ocr_dpi=ocr_dpi, ocr_lang=ocr_lang, enable_ocr=enable_ocr)
+    return assemble_document(object_id=object_id_from_source(_source_id_of(row)), file_path=file_path,
+                             page_extractions=page_exts, doc_failure=doc_failure,
+                             embedder=embedder, chunk_size=chunk_size)
+
+
+def _process_documents_on_ray(rows: list[dict], process_kwargs: dict[str, Any], object_partitions: int | None,
+                              udf_concurrency: int | None) -> tuple[list[dict], dict[str, Any]]:
+    """每份文档一个 UDF 调用；按输入序号还原顺序，输出与串行相同。"""
+    if not rows:
+        return [], {"runner": "daft_ray", "object_partitions": 0, "udf_concurrency": 0}
+    import daft
+    from daft import DataType, col
+
+    partitions = min(object_partitions or len(rows), len(rows))
+    concurrency = min(udf_concurrency or 4, len(rows))  # 未指定时取保守起点，避免文档多时实例数超过核数
+
+    @daft.udf(return_dtype=DataType.string(), concurrency=concurrency, use_process=True, batch_size=1)
+    def process_udf(values):
+        out = []
+        for value in values.to_pylist():
+            item = json.loads(value)
+            out.append(json.dumps({"index": item["index"], "doc": _process_document(item["row"], **process_kwargs)}))
+        return out
+
+    df = daft.from_pydict({"_item": [json.dumps({"index": i, "row": row}) for i, row in enumerate(rows)]})
+    if partitions > 1:
+        df = df.into_partitions(partitions)
+    results = [json.loads(r["_doc"]) for r in df.with_column("_doc", process_udf(col("_item"))).select("_doc").to_pylist()]
+    docs = [r["doc"] for r in sorted(results, key=lambda r: r["index"])]
+    return docs, {"runner": "daft_ray", "object_partitions": partitions, "udf_concurrency": concurrency}
+
+
 def run_two_layer_pdf(
     manifest_rows: Iterable[Mapping[str, Any]],
     out_dir: str,
@@ -526,50 +592,69 @@ def run_two_layer_pdf(
     ocr_dpi: int = 150,
     ocr_lang: str = "eng",
     enable_ocr: bool = True,
+    use_ray: bool = False,
+    object_partitions: int | None = None,
+    udf_concurrency: int | None = None,
+    document_batch_size: int | None = None,
+    bind_content: bool = False,
 ) -> dict[str, Any]:
-    """跑一批 PDF（manifest_rows: {source_id|sample_id, file_path}）→ 5 张 Lance 表 + golden run_result。
+    """跑一批 PDF（manifest_rows: {source_id|sample_id, file_path}）→ 6 张 Lance 表 + golden run_result。
 
     返回 metrics + golden `check_golden` 消费的 run_result（lance_outputs / primary_output=pdf_chunks /
     parent_links / document_status_breakdown）。缺 fixture 不阻塞本函数（无输入即空表）。
+    use_ray=True 时每份文档在独立进程的 UDF 实例中处理（pdfplumber 与解析都受 GIL 限制），结果与串行一致。
     """
+    if document_batch_size is not None and (type(document_batch_size) is not int or document_batch_size < 1):
+        raise ValueError("document_batch_size must be a positive integer")
     emb = embedder or _default_embedder
     t0 = time.time()
+    rows = [dict(row) for row in manifest_rows or []]
+    identity_start = time.perf_counter()
+    identity = pdf_content_identity(rows) if bind_content else None
+    identity_s = time.perf_counter() - identity_start if bind_content else 0.0
+    t0 += identity_s  # Only the opt-in hashing is outside elapsed; legacy manifest work remains inside.
+    process_kwargs = {"embedder": emb, "chunk_size": chunk_size, "ocr_dpi": ocr_dpi, "ocr_lang": ocr_lang,
+                      "enable_ocr": enable_ocr}
     all_rows: dict[str, list[dict]] = {k: [] for k in
                                        ("media_objects", "pdf_pages", "pdf_blocks", "pdf_tables", "pdf_chunks", "pdf_failures")}
-    source_ids: list[str] = []
-    for row in manifest_rows or []:
-        source_id = str(row.get("source_id") or row.get("sample_id") or row.get("object_id") or "").strip()
-        file_path = str(row.get("file_path") or "")
-        if not source_id:
-            # 冻结键缺失 → 用 file_path 的 basename 作 source_id（loud：合同要求 manifest 稳定键，
-            # 此处仅退让保证不崩；正式 fixture 须带 sample_id/source_id）。
-            source_id = Path(file_path).name or file_path
-        source_ids.append(source_id)
-        object_id = object_id_from_source(source_id)
-        page_exts, doc_failure = extract_pdf_document(
-            file_path, ocr_dpi=ocr_dpi, ocr_lang=ocr_lang, enable_ocr=enable_ocr)
-        doc = assemble_document(object_id=object_id, file_path=file_path,
-                                page_extractions=page_exts, doc_failure=doc_failure,
-                                embedder=emb, chunk_size=chunk_size)
-        for k in all_rows:
-            all_rows[k].extend(doc[k])
-
+    source_ids = [_source_id_of(row) for row in rows]
     uris = {t: _out_uri(out_dir, t) for t in all_rows}
-    for t, rows in all_rows.items():
-        write_pdf_table(rows, uris[t], t)
-
+    counts = dict.fromkeys(all_rows, 0)
     status_breakdown: dict[str, int] = {}
-    for d in all_rows["media_objects"]:
-        s = d["document_status"]
-        status_breakdown[s] = status_breakdown.get(s, 0) + 1
     fail_breakdown: dict[str, int] = {}
-    for f in all_rows["pdf_failures"]:
-        c = f["failure_code"]
-        fail_breakdown[c] = fail_breakdown.get(c, 0) + 1
+    size = document_batch_size or max(len(rows), 1)
+    max_batch_output_rows = 0
+    batches = 0
+    execution = {"runner": "daft_ray" if use_ray else "python"}
+    for start in range(0, max(len(rows), 1), size):
+        batch = rows[start:start + size]
+        if use_ray:
+            docs, execution = _process_documents_on_ray(batch, process_kwargs, object_partitions, udf_concurrency)
+        else:
+            docs = [_process_document(row, **process_kwargs) for row in batch]
+        for doc in docs:
+            for k in all_rows:
+                all_rows[k].extend(doc[k])
+        for d in all_rows["media_objects"]:
+            status = d["document_status"]
+            status_breakdown[status] = status_breakdown.get(status, 0) + 1
+        for failure in all_rows["pdf_failures"]:
+            code = failure["failure_code"]
+            fail_breakdown[code] = fail_breakdown.get(code, 0) + 1
+        max_batch_output_rows = max(max_batch_output_rows, sum(map(len, all_rows.values())))
+        for table, output_rows in all_rows.items():
+            counts[table] += len(output_rows)
+            write_pdf_table(output_rows, uris[table], table, mode="overwrite" if batches == 0 else "append")
+        batches += 1
+        # Release derived rows before processing the next document batch.
+        docs = None
+        all_rows = {table: [] for table in all_rows}
 
     # input_fingerprint：按**冻结 source_id 集合**算（跨机稳定，不含运行时绝对路径）
     input_fp = hashlib.sha256(
         json.dumps(sorted(source_ids), ensure_ascii=False).encode("utf-8")).hexdigest()
+    if identity is not None:
+        input_fp = identity["sha256"]
 
     run_result = {
         "status": "ok",
@@ -590,11 +675,17 @@ def run_two_layer_pdf(
              "child": "pdf_chunks", "child_key": "parent_id", "parent": "media_objects", "parent_key": "object_id"}],
     }
     metrics = {
-        "n_documents": len(all_rows["media_objects"]), "n_pages": len(all_rows["pdf_pages"]),
-        "n_blocks": len(all_rows["pdf_blocks"]), "n_tables": len(all_rows["pdf_tables"]),
-        "n_chunks": len(all_rows["pdf_chunks"]),
-        "n_failures": len(all_rows["pdf_failures"]),
+        "n_documents": counts["media_objects"], "n_pages": counts["pdf_pages"],
+        "n_blocks": counts["pdf_blocks"], "n_tables": counts["pdf_tables"],
+        "n_chunks": counts["pdf_chunks"],
+        "n_failures": counts["pdf_failures"],
         "document_status_breakdown": status_breakdown, "failure_breakdown": fail_breakdown,
         "total_e2e_s": round(time.time() - t0, 3), "run_result": run_result, "lance_outputs": uris,
+        "execution": execution,
     }
+    if document_batch_size is not None or bind_content:
+        metrics["candidate"] = {"document_batch_size": document_batch_size, "batches": batches,
+                                "max_batch_output_rows": max_batch_output_rows,
+                                "memory_boundary": "derived rows per batch; manifest and one document can still be large",
+                                "content_identity": identity, "identity_preflight_s": identity_s}
     return metrics

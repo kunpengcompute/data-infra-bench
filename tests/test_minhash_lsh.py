@@ -189,7 +189,8 @@ def test_eager_barrier_time_is_counted_in_elapsed(policy, tmp_path):
                                  cluster_profile={"use_ray": False, "materialize_policy": policy})
     (barrier,) = res["eager_barriers"]
     parts = ("upstream_materialize_s", "minhash_signature_s", "lsh_buckets_s", "component_propagation_s")
-    assert barrier["eager_total_s"] >= sum(barrier[k] for k in parts) - 1e-6 > 0
+    # _public_eager_stats 把 5 个秒数各自四舍五入到 6 位：4 段之和与总数最多差 2.5e-6
+    assert barrier["eager_total_s"] >= sum(barrier[k] for k in parts) - 3e-6 > 0
     assert barrier["rows_in"] == 7 and barrier["rows_too_short_dropped"] == 1
     assert res["output_rows"] == 3
     op = next(o for o in res["operator_timings"] if o["dj_ops"] == "document_minhash_deduplicator")

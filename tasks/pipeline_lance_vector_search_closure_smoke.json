@@ -1,0 +1,32 @@
+{
+  "task_id": "pipeline_lance_vector_search_closure_smoke@v0",
+  "description": "闭环回归：真实 Cohere 12000 行与 24 条留出查询；完整版本、PCA、bit 和过滤场景，只验证框架。工作目录必须位于磁盘。",
+  "dataset": {
+    "langs": ["gn", "lez", "mai", "kv", "pcd", "zh-classical"],
+    "mode": "stratified",
+    "base_rows": 12000,
+    "queries": 24,
+    "seed": 20261110,
+    "rows_per_file": 4096,
+    "data_storage_version": "2.1"
+  },
+  "num_partitions": 16,
+  "matrix": {
+    "num_bits": [1, 4],
+    "pca_dimensions": [256],
+    "k": [24, 1000],
+    "nprobes_grid": [1, 2, 4, 8, 16],
+    "selectivities": [0.1, 0.01, 0.001]
+  },
+  "machine_builds": {"devbox": ["V0", "V1", "V2"]},
+  "tiers": ["S"],
+  "build_tier": "S",
+  "build_repeats": 5,
+  "_build_repeats": "小数据先做 5 次独立构建，刻画建索引随机性",
+  "sweep_queries": 12,
+  "warmup_queries": 2,
+  "latency_cap_s": 5.0,
+  "build_timeout_s": 1800,
+  "query_timeout_s": 3600,
+  "truth_block_rows": 4096
+}

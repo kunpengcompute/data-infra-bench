@@ -7,13 +7,13 @@ name = "data-infra-bench"
 version = "0.1.0"
 description = "Real-world data-engineering benchmark for Daft, Ray, Lance, and Data-Juicer."
 readme = "README.md"
-requires-python = ">=3.10,<3.11"
+requires-python = ">=3.10,<3.12"
 license = { text = "Apache-2.0" }
 dependencies = [
   "daft==0.7.2",
-  "ray==2.55.1",
-  "pylance==7.0.0",
-  "lance-namespace==0.7.7",
+  "ray==2.48.0",
+  "pylance==8.0.1",
+  "lance-namespace==0.8.6",
   "pyarrow==22.0.0",
   "numpy==1.26.4",
   "pandas==2.3.3",
@@ -40,7 +40,9 @@ dependencies = [
 # Daft/Ray/Lance target path. PyAV 17 is intentionally not shared with DJ.
 # The Daft path can call the selected official DJ wrappers, so it needs the
 # library package, but not xdj's PyAV 11 or model stack.
-xarch = ["av==17.1.0", "py-data-juicer==1.5.2", "rosbags==0.11.9"]
+# py-data-juicer 1.5.2 does not declare selectolax, but clean_html_mapper imports
+# selectolax.parser, which selectolax 1.0 removed. Pin it wherever DJ is installed.
+xarch = ["av==17.1.0", "py-data-juicer==1.5.2", "selectolax==0.4.10", "rosbags==0.11.9"]
 daft-vector = [
   "torch==2.12.0",
   "transformers==4.49.0",
@@ -50,6 +52,7 @@ daft-vector = [
 # Data-Juicer native baseline. Keep its AV and model stack isolated from xarch.
 dj = [
   "py-data-juicer==1.5.2",
+  "selectolax==0.4.10",
   "av==11.0.0",
   "torch==2.12.0",
   "transformers==5.12.1",

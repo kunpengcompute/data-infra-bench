@@ -7,7 +7,7 @@
     "jsonl_mirror": "fixtures/text_fineweb_edu_s0.jsonl",
     "manifest_path": "fixtures/text_fineweb_edu_s0.manifest.json",
     "fixture_id": "text_fineweb_edu_s0",
-    "rows": 32,
+    "rows": 2000,
     "field": "text"
   },
   "pipeline": [

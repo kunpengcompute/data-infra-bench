@@ -1,0 +1,26 @@
+{
+  "task_id": "pipeline_lance_vector_search@v0",
+  "description": "Lance 向量检索验收（Cohere v3 2 亿 × 1024，原生 Lance 对 GitHub 优化版本）。只含建索引与查询，不经 Daft / DJ，不走 run_perf_suite。见 docs/ops/EXTENDED_PIPELINES.md。",
+  "dataset": {
+    "langs": null,
+    "mode": "prefix",
+    "base_rows": 200000000,
+    "queries": 1000,
+    "seed": 20261110,
+    "rows_per_file": 1048576,
+    "data_storage_version": "2.1"
+  },
+  "num_partitions": null,
+  "_num_partitions_note": "由 Pilot 确定后固定写入，各版本一致；未固定时 run 拒绝执行",
+  "tiers": ["R1", "R2", "R3"],
+  "build_tier": "R1",
+  "build_repeats": 3,
+  "_build_repeats": "正式配置预设至少 3 次独立构建，按 Pilot 波动与成本增加；3 次是工程起点，不是统计充分性的保证",
+  "sweep_queries": 200,
+  "_sweep_queries_note": "nprobes 扫描点用前 200 条查询（只测检索与召回）；最终达标点用全部查询复测并测端到端与过滤核对",
+  "warmup_queries": 10,
+  "latency_cap_s": 10.0,
+  "build_timeout_s": 172800,
+  "query_timeout_s": 259200,
+  "truth_block_rows": 65536
+}

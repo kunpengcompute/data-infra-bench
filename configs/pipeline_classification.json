@@ -29,9 +29,13 @@
   "deep_extension": [
     "pipeline_ad_nuscenes_deep",
     "pipeline_ad_hardcase_nuscenes",
+    "pipeline_ad_video",
     "pipeline_ad_video_rosbag_ingest",
-    "pipeline_ad_video_gop_dataloader"
+    "pipeline_ad_video_gop_dataloader",
+    "pipeline_ad_hardcase_video"
   ],
   "_divergent_candidate_note": "结果有分歧的 benchmark 候选（不属 14 条四分层，不进严格双引擎一致的正式矩阵）：两引擎同参数同输入，但实现口径无法逐位对齐（如原生 Daft MinHash 与 DJ 哈希族不同），只比行数/按 ID 期望与耗时；golden 用 --core-set divergent_candidate 单独验。",
-  "divergent_candidate": ["pipeline_text_fineweb_minhash_lsh"]
+  "divergent_candidate": ["pipeline_text_fineweb_minhash_lsh"],
+  "_candidate_extension_note": "显式候选（不属 14 条四分层、不进 CPU 正式表，不进 benchmark_spec 的正式层）：改变工作量的版本化实现，旧任务原样保留；golden 用 --core-set candidate_extension 单独验。",
+  "candidate_extension": ["pipeline_ad_hardcase_core", "pipeline_ad_hardcase_query"]
 }

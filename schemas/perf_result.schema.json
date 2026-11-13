@@ -44,6 +44,23 @@
         "elapsed_s": { "type": "number", "minimum": 0 },
         "input_rows": { "type": "integer", "minimum": 0 },
         "output_rows": { "type": "integer", "minimum": 0 },
+        "output_observation": {
+          "type": "object",
+          "description": "Actual output rows, column/null/byte statistics and bounded value previews; no equality gate.",
+          "required": ["rows", "statistics_scope", "materialization", "equality_required"],
+          "properties": {
+            "rows": {"type": "integer", "minimum": 0},
+            "statistics_scope": {"enum": ["full_output", "preview_only"]},
+            "materialization": {"type": "string"},
+            "equality_required": {"const": false}
+          },
+          "additionalProperties": true
+        },
+        "operator_execution": {
+          "type": "array",
+          "description": "Per-step requested and actual expression/UDF/dataflow routes, including native fallback reasons.",
+          "items": {"type": "object", "required": ["dj_ops", "implementation"], "additionalProperties": true}
+        },
         "input_bytes": { "type": ["integer", "null"], "minimum": 0 },
         "output_bytes": { "type": ["integer", "null"], "minimum": 0 },
         "stage_elapsed_s": {

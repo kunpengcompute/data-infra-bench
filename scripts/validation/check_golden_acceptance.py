@@ -31,6 +31,15 @@ def _pipeline_ops(task_path: Path) -> list[str]:
     return [s.get("dj_ops") for s in (doc.get("pipeline") or []) if isinstance(s, dict) and s.get("dj_ops")]
 
 
+def _text_filter_ops(task_path: Path) -> list[str]:
+    """task 中的文本 filter（按出现次数），正式 Daft 结果须对它们逐一带运行期记录。"""
+    from registry import TEXT_FILTER_OPS
+
+    doc = json.loads(task_path.read_text())
+    return [s["dj_ops"] for s in (doc.get("pipeline") or [])
+            if isinstance(s, dict) and s.get("category") == "filter" and s.get("dj_ops") in TEXT_FILTER_OPS]
+
+
 def build_contract(golden: dict, pid: str) -> dict:
     """合并 defaults + 该 pipeline 的 contract，注入 pipeline_id。"""
     merged = dict(golden.get("defaults") or {})
@@ -71,11 +80,14 @@ def main() -> int:
                     help="解析 run manifest 里相对 Lance 路径的根（默认 $VOLC_DE_BENCH_ROOT）")
     ap.add_argument("--pipeline-id", default=None,
                     help="单条 scope：只验这一条 core pipeline（D4 逐条收事实用）；须属于 --core-set")
+    ap.add_argument("--allow-legacy-results", action="store_true",
+                    help="放行无 engine_id 的旧结果：不校验其运行期 filter 记录，逐条标 LEGACY；缺省拒绝")
     args = ap.parse_args()
 
     from runner.golden_acceptance import check_golden, validate_contract
     from runner.golden_extract import extract_observed
-    from runner.op_source_policy import find_stub_ops
+    from runner.op_source_policy import (check_filter_execution, classify_result_engine,
+                                         find_runtime_stub_filters, find_stub_ops)
 
     golden = json.loads((_REPO_ROOT / args.golden).read_text())
     cls = json.loads((_REPO_ROOT / args.classification).read_text())
@@ -109,8 +121,26 @@ def main() -> int:
         if res is not None:
             observed = extract_observed(res, contract, root=args.result_root)
             errs = check_golden(contract, observed)
+            runtime_stubs = find_runtime_stub_filters(res.get("filter_execution"))
+            if runtime_stubs:
+                errs.append(f"[stub-runtime] {pid}: 运行期 filter 用了桩实现 {runtime_stubs}")
+            # 运行期 filter 记录：正式 Daft 文本结果必须完整；DJ 结果不适用；无 engine_id 的旧结果须显式放行
+            engine = classify_result_engine(res)
+            text_filters = _text_filter_ops(tp) if tp.exists() else []
+            tag = ""
+            if text_filters and engine == "daft":
+                errs.extend(f"[filter-exec] {pid}: {e}"
+                            for e in check_filter_execution(text_filters, res.get("filter_execution")))
+            elif text_filters and engine == "legacy":
+                if args.allow_legacy_results:
+                    tag = "  LEGACY（无 engine_id，未校验运行期 filter 记录）"
+                else:
+                    errs.append(f"[filter-exec] {pid}: 结果无 engine_id，无法判定是否须有运行期 filter 记录；"
+                                "旧结果请重跑，或显式加 --allow-legacy-results")
+            elif text_filters and engine == "dj":
+                tag = "  DJ（运行期 filter 记录不适用）"
             all_errors.extend(errs)
-            print(f"[golden] {pid:<34} {'OK' if not errs else f'FAIL {len(errs)}'}")
+            print(f"[golden] {pid:<34} {'OK' if not errs else f'FAIL {len(errs)}'}{tag}")
         elif full_mode:
             print(f"[golden] {pid:<34} MISSING（full 模式必须有 result）")
         else:

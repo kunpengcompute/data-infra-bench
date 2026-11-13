@@ -50,7 +50,8 @@ def main() -> int:
     from runner.media_derived import configure_media_derived_run
     configure_media_derived_run(Path(args.segments_out).parent)
     pipeline = task.get("pipeline") or []
-    overrides = dict(task.get("engine_overrides") or {})
+    from runner.ray_profile import apply_profile_parallelism
+    overrides = apply_profile_parallelism(task.get("engine_overrides"))
     use_ray = args.use_ray or bool(overrides.get("use_ray"))
     ray_num_cpus = args.ray_num_cpus or overrides.get("ray_num_cpus")
     object_partitions = (args.object_partitions if args.object_partitions is not None
@@ -68,14 +69,14 @@ def main() -> int:
 
     if use_ray:  # 必须在任何 daft 执行前设 RayRunner（与 run_two_layer_video_segments 同模式）
         import daft
-        if ray_num_cpus:
+        from runner.ray_profile import effective_ray_cpus, ray_init_args
+        ray_cpus = effective_ray_cpus(ray_num_cpus)
+        if ray_cpus:
             import ray
-            if ray.is_initialized() and int(ray.cluster_resources().get("CPU", 0) or 0) > int(ray_num_cpus):
+            if ray.is_initialized() and int(ray.cluster_resources().get("CPU", 0) or 0) > ray_cpus:
                 ray.shutdown()
             if not ray.is_initialized():
-                ray.init(address="local", num_cpus=int(ray_num_cpus),
-                         ignore_reinit_error=True, include_dashboard=False,
-                         _temp_dir=(os.environ.get("VOLC_RAY_TEMP_DIR") or None))
+                ray.init(address="local", ignore_reinit_error=True, include_dashboard=False, **ray_init_args(ray_cpus))
             daft.set_runner_ray()
         else:
             daft.set_runner_ray(address="local")

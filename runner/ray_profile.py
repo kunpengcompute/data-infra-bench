@@ -1,0 +1,211 @@
+"""Ray 启动层的统一配置，所有入口都经 ray_init_args 启动本地集群。
+
+配置在 configs/ray_profile.json：system_env 对所有 pipeline 生效；资源档位由 VOLC_RAY_PROFILE 选择，默认 smoke。
+smoke 档的分区数、UDF 并发、batch 大小由各 pipeline 自己决定；档位声明 parallelism 时统一取档位的值。
+
+Ray 的 memory 不含 object store，所以 total_gb = memory_gb + object_store_gb。这些内存值只是 Ray 的预算；
+Daft 0.7.2 的 daft.cls / daft.func 没有 memory_bytes 参数，单个 worker 的内存没有硬上限。
+"""
+from __future__ import annotations
+
+import glob
+import json
+import os
+import re
+import shutil
+import subprocess
+from functools import lru_cache
+from pathlib import Path
+from typing import Any
+
+PROFILE_ENV = "VOLC_RAY_PROFILE"
+PROFILE_FILE_ENV = "VOLC_RAY_PROFILE_FILE"
+TEMP_DIR_ENV = "VOLC_RAY_TEMP_DIR"
+DEFAULT_PROFILE = "smoke"
+CONFIG = Path(__file__).resolve().parents[1] / "configs" / "ray_profile.json"
+GIB = 1024 ** 3
+
+
+def load_config() -> dict[str, Any]:
+    with open(os.environ.get(PROFILE_FILE_ENV) or CONFIG, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def read_host() -> dict[str, Any]:
+    """读本机拓扑与可用内存。静态大页已被预留，普通进程用不到，从可用内存里扣掉。"""
+    lscpu: dict[str, str] = {}
+    for line in subprocess.run(["lscpu"], env={**os.environ, "LC_ALL": "C"}, capture_output=True, text=True,
+                               check=True).stdout.splitlines():
+        key, _, value = line.partition(":")
+        lscpu[key.strip()] = value.strip()
+    meminfo: dict[str, int] = {}
+    with open("/proc/meminfo", encoding="ascii") as f:
+        for line in f:
+            key, _, value = line.partition(":")
+            meminfo[key] = int(value.split()[0])
+    return {
+        "logical": int(lscpu["CPU(s)"]),
+        "physical": int(lscpu["Core(s) per socket"]) * int(lscpu["Socket(s)"]),
+        "mem_gb": (meminfo["MemTotal"] - meminfo.get("Hugetlb", 0)) / 1024 ** 2,
+        "shm_gb": shutil.disk_usage("/dev/shm").total / GIB,
+    }
+
+
+def resolve_profile(host: dict[str, Any], name: str, config: dict[str, Any] | None = None) -> dict[str, Any]:
+    """算出档位的实际资源。smoke 不限资源；机器满足不了固定档位时报错，不缩水。"""
+    config = config or load_config()
+    profiles = config["profiles"]
+    if name not in profiles:
+        raise ValueError(f"未知的 Ray 档位 {name!r}，可选：{sorted(profiles)}")
+    spec = profiles[name]
+    budget: dict[str, Any] = {"profile": name, "ray_cpus": None, "total_gb": None, "memory_gb": None,
+                              "object_store_gb": None, "pin_physical_cores": bool(spec.get("pin_physical_cores")),
+                              "load_target_pct": spec.get("load_target_pct")}
+    shm_cap = host["shm_gb"] * config["object_store"]["shm_share"]
+    if "ray_cpus" in spec:
+        cpus, total, store = spec["ray_cpus"], spec["total_gb"], spec["object_store_gb"]
+        problems = []
+        if cpus > (host["physical"] if budget["pin_physical_cores"] else host["logical"]):
+            problems.append(f"核数不足（需要 {cpus}）")
+        if host["mem_gb"] - total < spec.get("min_reserved_gb", 0):
+            problems.append(f"内存不足（需要 {total} GiB，另留 {spec.get('min_reserved_gb', 0)} GiB，本机 {host['mem_gb']:.0f} GiB）")
+        if store > shm_cap:
+            problems.append(f"/dev/shm 不足（object store {store} GiB，可用上限 {shm_cap:.0f} GiB）")
+        if problems:
+            raise ValueError(f"本机不满足 Ray 档位 {name}：" + "；".join(problems))
+    elif "gb_per_core" in spec:
+        usable = host["mem_gb"] * (1 - spec["reserve_share"])
+        cpus = min(host["logical"], int(usable // spec["gb_per_core"]))
+        if cpus < 1:
+            raise ValueError(f"本机内存不足 1 个核的预算：{host}")
+        total = cpus * spec["gb_per_core"]
+        store = round(min(total * config["object_store"]["target_share"], shm_cap), 1)
+    else:
+        return budget
+    budget.update(ray_cpus=cpus, total_gb=total, memory_gb=round(total - store, 1), object_store_gb=store)
+    return budget
+
+
+def load_status(budget: dict[str, Any], logical: int, cpu_mean_pct: float) -> str:
+    """整机 CPU 考核结果。分配的核全跑满也到不了目标时是不可达，不算未达标。"""
+    target = budget["load_target_pct"]
+    if target is None:
+        return "不考核"
+    if budget["ray_cpus"] / logical * 100 < target:
+        return "不可达"
+    return "达标" if cpu_mean_pct >= target else "未达标"
+
+
+def read_topology() -> list[dict[str, int]]:
+    """每个逻辑核的路、物理核、NUMA 节点。"""
+    out = []
+    for path in glob.glob("/sys/devices/system/cpu/cpu[0-9]*"):
+        cpu = int(re.search(r"(\d+)$", path).group(1))
+        with open(f"{path}/topology/physical_package_id", encoding="ascii") as f:
+            package = int(f.read())
+        with open(f"{path}/topology/core_id", encoding="ascii") as f:
+            core = int(f.read())
+        nodes = glob.glob(f"{path}/node[0-9]*")
+        out.append({"cpu": cpu, "package": package, "core": core,
+                    "node": int(re.search(r"(\d+)$", nodes[0]).group(1)) if nodes else 0})
+    return out
+
+
+def select_physical_cores(count: int, topology: list[dict[str, int]]) -> list[int]:
+    """每个物理核取一个逻辑核，在 NUMA 节点间均匀分布，让内存也能分到各节点。"""
+    by_node: dict[int, dict[tuple[int, int], int]] = {}
+    for item in sorted(topology, key=lambda x: x["cpu"]):
+        by_node.setdefault(item["node"], {}).setdefault((item["package"], item["core"]), item["cpu"])
+    queues = [list(cores.values()) for _, cores in sorted(by_node.items())]
+    picked: list[int] = []
+    while len(picked) < count and any(queues):
+        for queue in queues:
+            if queue and len(picked) < count:
+                picked.append(queue.pop(0))
+    if len(picked) < count:
+        raise ValueError(f"物理核不足：需要 {count}，本机 {len(picked)}")
+    return sorted(picked)
+
+
+def pinned_cpus(budget: dict[str, Any], topology: list[dict[str, int]] | None = None) -> list[int] | None:
+    if not budget["pin_physical_cores"]:
+        return None
+    return select_physical_cores(budget["ray_cpus"], read_topology() if topology is None else topology)
+
+
+def _pin_current_process(cpus: list[int]) -> None:
+    """绑定已有线程；之后启动的 raylet、worker 都继承这个范围。"""
+    for tid in os.listdir("/proc/self/task"):
+        os.sched_setaffinity(int(tid), cpus)
+
+
+@lru_cache(maxsize=None)
+def _active_budget(name: str, profile_file: str | None) -> dict[str, Any]:
+    return resolve_profile(read_host(), name)
+
+
+def active_budget() -> dict[str, Any]:
+    return _active_budget(os.environ.get(PROFILE_ENV) or DEFAULT_PROFILE, os.environ.get(PROFILE_FILE_ENV))
+
+
+def effective_ray_cpus(requested: int | str | None) -> int | None:
+    """档位固定了核数就用档位的值，否则用入口声明的值。"""
+    cpus = active_budget()["ray_cpus"]
+    if cpus is not None:
+        return cpus
+    return int(requested) if requested else None
+
+
+def profile_parallelism() -> dict[str, int]:
+    """当前档位固定的并发：ad_partitions（AD 线分区数）与 udf_actors_total（UDF actor 总数）。未固定时为空。"""
+    name = os.environ.get(PROFILE_ENV) or DEFAULT_PROFILE
+    return dict(load_config()["profiles"].get(name, {}).get("parallelism") or {})
+
+
+def apply_profile_parallelism(cluster_profile: dict[str, Any] | None) -> dict[str, Any]:
+    """档位固定核数时覆盖任务声明的核数，并去掉任务写死的分区数，交给 parallelism_policy 按负载形状决定。
+    命令行参数由调用方继续优先。"""
+    out = dict(cluster_profile or {})
+    cpus = active_budget()["ray_cpus"]
+    if cpus is not None:
+        out.update(ray_num_cpus=cpus, dj_np=cpus)
+        for key in ("into_partitions", "fanout_partitions", "frame_partitions"):
+            out.pop(key, None)
+    return out
+
+
+def profile_partitions(units: int) -> int | None:
+    """沿用 AD 的分区规则：档位固定核数时分区数等于核数，但不超过任务单元数。其他档位返回 None。"""
+    cpus = active_budget()["ray_cpus"]
+    return max(1, min(units, cpus)) if cpus else None
+
+
+def udf_concurrency_for(pools: int, rows: int | None = None) -> int | None:
+    """每个 UDF 的实例数。actor 总数不超过 udf_actors_total，否则 actor 抢不到核会启动超时；也不超过输入行数。"""
+    total = profile_parallelism().get("udf_actors_total")
+    if not total or pools < 1:
+        return None
+    concurrency = max(1, total // pools)
+    return min(concurrency, rows) if rows else concurrency
+
+
+def ray_init_args(requested: int | str | None = None) -> dict[str, Any]:
+    """ray.init 的资源参数，并设置全局 RAY_* 环境变量；raylet 启动时继承。"""
+    for key, value in load_config()["system_env"].items():
+        os.environ.setdefault(key, value)
+    budget = active_budget()
+    kwargs: dict[str, Any] = {"num_gpus": 0}    # GPU 环节均为占位；有 GPU 的机器也不能用，保证两机一致
+    cpus = effective_ray_cpus(requested)
+    if cpus is not None:
+        kwargs["num_cpus"] = cpus
+    if os.environ.get(TEMP_DIR_ENV):
+        kwargs["_temp_dir"] = os.environ[TEMP_DIR_ENV]
+    if budget["total_gb"] is not None:
+        kwargs["_memory"] = int(budget["memory_gb"] * GIB)
+        kwargs["object_store_memory"] = int(budget["object_store_gb"] * GIB)
+    pinned = pinned_cpus(budget)
+    if pinned:
+        _pin_current_process(pinned)
+    print(f"[ray-profile] {budget['profile']} cpus={cpus} total_gb={budget['total_gb']} "
+          f"object_store_gb={budget['object_store_gb']} pinned={len(pinned) if pinned else 0}", flush=True)
+    return kwargs
