@@ -1,12 +1,16 @@
 {
   "schema_version": 1,
-  "purpose": "Selected workload inventory, not a replacement for formal_pipelines or a team baseline freeze.",
+  "purpose": "The seven currently enabled business pipelines. Historical formal_pipelines groups remain compatibility/regression groups, not the active business list. Selection does not imply performance acceptance or migration of team baselines.",
+  "selection_date": "2026-11-13",
+  "launch_entry": "scripts/pipelines/run_primary_pipeline.py",
   "inspection_commit": "59d0faf14c2166cd7334422b6a9cc17c18a4be03",
   "closeout_review": "2026-11-12 integration 636aceb; functional checks only, target_connected and team freezes unchanged",
   "team_baselines": null,
   "pipelines": [
     {
       "id": "text",
+      "case_id": "BM-TXT-02",
+      "name": "TXT-02 文本近重复清洗入湖",
       "task": "tasks/pipeline_text_fineweb_minhash_lsh.json",
       "entry": "scripts/pipelines/run_pipeline.sh",
       "current_fixture": "fixtures/text_neardup_s0.lance (800 rows; real C4 documents plus frozen near-duplicate variants)",
@@ -21,6 +25,8 @@
     },
     {
       "id": "video",
+      "case_id": "BM-VID-01",
+      "name": "长视频场景切分",
       "task": "tasks/video_scene_split_etl.json",
       "entry": "scripts/pipelines/run_two_layer_video_segments.py",
       "current_fixture": "fixtures/canonical/msrvtt_video.lance (20 short clips)",
@@ -35,6 +41,8 @@
     },
     {
       "id": "image",
+      "case_id": "BM-IMG-01",
+      "name": "图像策管",
       "task": "tasks/pipeline_image_full_min.json",
       "entry": "scripts/pipelines/run_pipeline.sh",
       "current_fixture": "fixtures/media/image_manifest.jsonl (3 smoke images)",
@@ -49,6 +57,8 @@
     },
     {
       "id": "audio",
+      "case_id": "BM-AUD-01",
+      "name": "ASR 音频准备",
       "task": "tasks/audio_asr_prep_canonical.json",
       "entry": "scripts/pipelines/run_two_layer_audio.py",
       "current_fixture": "fixtures/canonical/librispeech_audio.lance (50 rows declared in task)",
@@ -63,6 +73,8 @@
     },
     {
       "id": "pdf",
+      "case_id": "BM-PDF-01",
+      "name": "PDF 文档解析向量化",
       "task": "tasks/pipeline_pdf_full_min.json",
       "entry": "scripts/pipelines/run_two_layer_pdf.py",
       "current_fixture": "configs/pdf_fixture_manifest.jsonl (three registered PDFs); old single-column task is not the deep entry",
@@ -77,12 +89,16 @@
     },
     {
       "id": "ads",
-      "task": "tasks/pipeline_ad_video_rosbag_ingest.json",
-      "entry": "scripts/pipelines/run_ad_video_ingest.py",
+      "case_id": "BM-AD-05",
+      "name": "AD 视频处理（构建、rosbag 入湖和视频处理）",
+      "task": "tasks/pipeline_ad_video.json",
+      "entry": "scripts/pipelines/run_ad_video.py",
+      "launch_args": ["--task", "tasks/pipeline_ad_video.json"],
+      "internal_components": ["pipeline_ad_video_rosbag_ingest", "pipeline_ad_video_gop_dataloader"],
       "current_fixture": "Frozen nuScenes-derived rosbag tiers plus real nuScenes mini s0 raw reconstruction; rt10 candidate 12 samples / 216 targets",
       "target_dataset": "nuScenes original images and metadata",
       "target_connected": false,
-      "default_implementation": "Existing rosbag/GOP components; not the new B1 Blob/PyAV-seek full chain",
+      "default_implementation": "One task-configured parent run: raw metadata and images, construction, rosbag ingestion, frozen rt10 requests, B1 seek/container adapter and engine, shared worker tensor output. Old v1 flags remain compatibility-only.",
       "candidate": "scripts/pipelines/run_ad_video_sampling_candidate.py: raw images -> H.265/rosbag -> frozen random clip/10Hz requests -> B1 container candidate/engine -> common swscale/tensor -> Ray CPU output; opt-in, formal=false",
       "timing": "New contract separates construction, ingestion and video processing; old two-stage results do not cover construction",
       "verified": ["Existing rosbag chain and raw mini reconstruction", "rt10 candidate on 16-CPU Ray: both B1 container candidate and old functional engine 216/216 oracle-correct, identical requests and tensors", "Independent hardcase core/query candidate real mini and MiniLM Ray check, 51 events and query outputs equal legacy inline"],
@@ -91,6 +107,8 @@
     },
     {
       "id": "vector",
+      "case_id": "BM-VEC-01",
+      "name": "Lance 向量检索",
       "task": "tasks/pipeline_lance_vector_search.json",
       "entry": "scripts/pipelines/run_lance_vector_bench.py",
       "current_fixture": "Closure smoke: 12000 real Cohere rows, 24 held-out queries; five independent builds",

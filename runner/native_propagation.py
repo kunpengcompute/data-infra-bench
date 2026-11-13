@@ -4,7 +4,7 @@
 序列化与对象存储。这里把同一个 propagate_min_labels 放进子进程，用 Daft 本地 native runner
 （swordfish 多线程）执行，算法与结果不变，只是执行器不同。
 
-子进程超时 VOLC_DEDUP_NATIVE_TIMEOUT_S（缺省 3600 秒），线程数 VOLC_DEDUP_NATIVE_THREAD（缺省 5）。
+子进程超时 VOLC_DEDUP_NATIVE_TIMEOUT_S（缺省 3600 秒），线程数 VOLC_DEDUP_NATIVE_THREADS（缺省 5）。
 
 子进程用法：python -m runner.native_propagation BUCKETS.arrow LABELS.arrow OUT.arrow STATS.json ID_COL NUM_DOCS
 """
@@ -60,11 +60,11 @@ def native_propagation_timeout_s() -> float:
 
 
 def native_propagation_threads() -> int:
-    """子进程 native runner 线程数：VOLC_DEDUP_NATIVE_THREAD，缺省 5。"""
-    raw = os.environ.get("VOLC_DEDUP_NATIVE_THREAD", "5").strip() or "5"
+    """子进程 native runner 线程数：VOLC_DEDUP_NATIVE_THREADS，缺省 5。"""
+    raw = os.environ.get("VOLC_DEDUP_NATIVE_THREADS", "5").strip() or "5"
     value = int(raw)
     if value < 1:
-        raise ValueError(f"VOLC_DEDUP_NATIVE_THREAD 须 >=1，得到 {raw!r}")
+        raise ValueError(f"VOLC_DEDUP_NATIVE_THREADS 须 >=1，得到 {raw!r}")
     return value
 
 
@@ -103,7 +103,7 @@ def propagate_in_native_subprocess(buckets, labels, id_col: str, *, num_docs: in
         env = dict(os.environ)
         env["UDFJIT_MODE"] = "off"          # 子进程只做整数 join/groupby，不需要 udf-jit 钩子
         env.pop("RAY_ADDRESS", None)
-        env["VOLC_DEDUP_NATIVE_THREAD"] = str(threads)
+        env["VOLC_DEDUP_NATIVE_THREADS"] = str(threads)
         stderr_path = Path(workdir) / "stderr.log"   # 落盘而非 PIPE：长跑时进度输出不占 driver 内存
         t0 = time.perf_counter()
         with open(stderr_path, "wb") as stderr_fh:

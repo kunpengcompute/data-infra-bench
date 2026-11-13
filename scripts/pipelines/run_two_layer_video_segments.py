@@ -116,6 +116,9 @@ def main() -> int:
         else:
             daft.set_runner_ray(address="local")
 
+    if use_ray:
+        from runner.ray_profile import record_primary_runtime
+        record_primary_runtime("video")
     if args.candidate_mode:
         from runner.media_e2e_candidate import run_candidate
         metrics = run_candidate("video", objects_lance, pipeline, args.segments_out, use_ray=use_ray,

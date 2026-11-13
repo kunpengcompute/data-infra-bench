@@ -1,5 +1,7 @@
 # scripts 目录索引
 
+当前七条业务从 `pipelines/run_primary_pipeline.py` 统一启动，范围见[用例表](../docs/ops/BENCHMARK_CASE_TABLE.md)。视频入湖与 dataloader 是同一父级业务的内部阶段；向量检索也在当前清单中。以下历史分组和组件命令保留作兼容，不代表额外启用的主用例。
+
 ## 1. pipeline 运行（`pipelines/`）
 
 | 脚本 | 用途 |

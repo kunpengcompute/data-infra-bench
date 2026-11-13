@@ -1,6 +1,27 @@
 {
   "task_id": "pipeline_ad_video@v1",
   "display_name": "AD 视频处理",
+  "active_launch": {
+    "schema_version": 1,
+    "task_id": "pipeline_ad_video@v2",
+    "entry": "scripts/pipelines/run_ad_video.py --task tasks/pipeline_ad_video.json",
+    "workflow": "raw_nuscenes_rt10",
+    "tier": "s0",
+    "sample_count": 12,
+    "sample_seed": 20261112,
+    "worker_tensor_size": "1280x704",
+    "build_workers": 6,
+    "rounds": 1,
+    "resources": {
+      "executor": "ray",
+      "ray_profile": "smoke",
+      "ray_num_cpus": 16,
+      "ingest_partitions": 4,
+      "partitions": 4,
+      "udf_concurrency": 4
+    },
+    "note": "当前启用的单一业务入口：原图/元数据构建、rosbag入湖、随机请求、B1容器适配与引擎、公共缩放及worker张量。下方v1字段只保留旧调用兼容；v2功能启用不等于正式合同或性能验收通过。"
+  },
   "status": {
     "state": "experimental",
     "formal_matrix": false,

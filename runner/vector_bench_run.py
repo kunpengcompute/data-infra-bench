@@ -114,7 +114,7 @@ def lance_env() -> dict[str, Any]:
             "supports_search_effort": "search_effort" in inspect.signature(ScannerBuilder.nearest).parameters,
             "native_lib_sha256": native_lib_sha256(),
             "build_info": json.loads(build_info.read_text()) if build_info.exists() else None,
-            "threads_env": {k: os.environ.get(k) for k in ("LANCE_CPU_THREAD", "LANCE_IO_THREAD")}}
+            "threads_env": {k: os.environ.get(k) for k in ("LANCE_CPU_THREADS", "LANCE_IO_THREADS")}}
 
 
 def _index_entry(ds: Any) -> dict[str, Any]:

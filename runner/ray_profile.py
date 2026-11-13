@@ -150,6 +150,11 @@ def active_budget() -> dict[str, Any]:
 
 def effective_ray_cpus(requested: int | str | None) -> int | None:
     """档位固定了核数就用档位的值，否则用入口声明的值。"""
+    if os.environ.get("VOLC_PRIMARY_EXECUTION"):
+        primary_cpus = int(json.loads(os.environ["VOLC_PRIMARY_EXECUTION"])["ray_cpus"])
+        if requested is not None and int(requested) != primary_cpus:
+            raise ValueError("entry CPU request conflicts with primary launch budget")
+        return primary_cpus
     cpus = active_budget()["ray_cpus"]
     if cpus is not None:
         return cpus
@@ -158,6 +163,10 @@ def effective_ray_cpus(requested: int | str | None) -> int | None:
 
 def profile_parallelism() -> dict[str, int]:
     """当前档位固定的并发：ad_partitions（AD 线分区数）与 udf_actors_total（UDF actor 总数）。未固定时为空。"""
+    if os.environ.get("VOLC_PRIMARY_EXECUTION"):
+        budget = json.loads(os.environ["VOLC_PRIMARY_EXECUTION"])
+        cpus = int(budget["ray_cpus"])
+        return {"ad_partitions": cpus, "udf_actors_total": cpus}
     name = os.environ.get(PROFILE_ENV) or DEFAULT_PROFILE
     return dict(load_config()["profiles"].get(name, {}).get("parallelism") or {})
 
@@ -171,6 +180,11 @@ def apply_profile_parallelism(cluster_profile: dict[str, Any] | None) -> dict[st
         out.update(ray_num_cpus=cpus, dj_np=cpus)
         for key in ("into_partitions", "fanout_partitions", "frame_partitions"):
             out.pop(key, None)
+    if os.environ.get("VOLC_PRIMARY_EXECUTION"):
+        primary = json.loads(os.environ["VOLC_PRIMARY_EXECUTION"])
+        cpus = int(primary["ray_cpus"])
+        out.update(use_ray=True, ray_num_cpus=cpus, dj_np=cpus,
+                   into_partitions=cpus, fanout_partitions=cpus, frame_partitions=cpus)
     return out
 
 
@@ -203,9 +217,41 @@ def ray_init_args(requested: int | str | None = None) -> dict[str, Any]:
     if budget["total_gb"] is not None:
         kwargs["_memory"] = int(budget["memory_gb"] * GIB)
         kwargs["object_store_memory"] = int(budget["object_store_gb"] * GIB)
-    pinned = pinned_cpus(budget)
+    primary = json.loads(os.environ["VOLC_PRIMARY_EXECUTION"]) if os.environ.get("VOLC_PRIMARY_EXECUTION") else {}
+    pinned = None if primary.get("native_cpu_placement") == "per_tier" else pinned_cpus(budget)
     if pinned:
         _pin_current_process(pinned)
     print(f"[ray-profile] {budget['profile']} cpus={cpus} total_gb={budget['total_gb']} "
           f"object_store_gb={budget['object_store_gb']} pinned={len(pinned) if pinned else 0}", flush=True)
     return kwargs
+
+
+def record_primary_runtime(stage: str, *, require_daft: bool = True) -> dict[str, Any] | None:
+    """Fail closed on active-run resource drift; legacy callers are unchanged."""
+    raw = os.environ.get("VOLC_PRIMARY_EXECUTION")
+    if not raw:
+        return None
+    primary = json.loads(raw)
+    import ray
+    if not ray.is_initialized():
+        raise RuntimeError(f"{stage}: primary launch requires initialized Ray")
+    actual = ray.cluster_resources().get("CPU")
+    if actual != primary["ray_cpus"]:
+        raise RuntimeError(f"{stage}: Ray CPU budget drift: expected {primary['ray_cpus']}, got {actual}")
+    if require_daft:
+        import daft
+        if daft.get_or_create_runner().name != "ray":
+            raise RuntimeError(f"{stage}: primary launch fell back to local execution")
+    from runner.primary_launch import THREAD_ENV
+    threads = {key: os.environ.get(key) for key in THREAD_ENV}
+    if any(value != str(primary["worker_library_threads"]) for value in threads.values()):
+        raise RuntimeError(f"{stage}: thread environment changed after launch: {threads}")
+    actual_affinity = sorted(os.sched_getaffinity(0))
+    if not set(actual_affinity) <= set(primary["cpu_affinity"]):
+        raise RuntimeError(f"{stage}: CPU affinity widened outside the primary budget")
+    record = {"stage": stage, "pid": os.getpid(), "ray_cpus": actual, "daft_ray": require_daft,
+              "thread_env": threads, "cpu_affinity": actual_affinity}
+    directory = Path(primary["receipt_dir"])
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / f"{stage}-{os.getpid()}.json").write_text(json.dumps(record, indent=2))
+    return record

@@ -33,8 +33,8 @@ _HARD_MATCH = {
     "pkg_av", "pkg_av_has_open", "pkg_av_codec_close",
     "pkg_librosa", "pkg_soxr", "libsamplerate",  # DJ 媒体依赖(漏锁踩坑:av12 / libsamplerate)
     "ffmpeg", "tesseract",
-    "OMP_NUM_THREAD", "OPENBLAS_NUM_THREAD", "MKL_NUM_THREAD",
-    "NUMEXPR_NUM_THREAD", "RAYON_NUM_THREAD", "TOKENIZERS_PARALLELISM",
+    "OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS",
+    "NUMEXPR_NUM_THREADS", "RAYON_NUM_THREADS", "TOKENIZERS_PARALLELISM",
 }
 # 软性/上下文：总核数/NUMA/总内存两机本就不同，但我们把并行锁到 4 线程/4 CPU，
 # 再用 numactl 绑单 NUMA 节点即可消除其影响 → 报告但不作废。
@@ -194,8 +194,8 @@ def collect() -> dict:
         "ffmpeg": ffmpeg.splitlines()[0] if ffmpeg else "MISSING",
         "tesseract": tesseract.splitlines()[0] if tesseract else "MISSING",
     }
-    for v in ("OMP_NUM_THREAD", "OPENBLAS_NUM_THREAD", "MKL_NUM_THREAD",
-              "NUMEXPR_NUM_THREAD", "RAYON_NUM_THREAD", "TOKENIZERS_PARALLELISM"):
+    for v in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS",
+              "NUMEXPR_NUM_THREADS", "RAYON_NUM_THREADS", "TOKENIZERS_PARALLELISM"):
         fp[v] = env.get(v, "<unset>")
     return fp
 

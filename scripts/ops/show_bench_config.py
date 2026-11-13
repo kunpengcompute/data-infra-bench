@@ -21,8 +21,8 @@ from runner.ray_profile import DEFAULT_PROFILE, PROFILE_ENV, active_budget, pinn
 
 PACKAGES = ("daft", "ray", "pylance", "lance-namespace", "pyarrow", "numpy", "av", "rosbags", "torch", "transformers",
             "sentence-transformers", "opencv-python", "py-data-juicer")
-THREAD_ENV = ("OMP_NUM_THREAD", "OPENBLAS_NUM_THREAD", "MKL_NUM_THREAD", "NUMEXPR_NUM_THREAD",
-              "VECLIB_MAXIMUM_THREAD", "RAYON_NUM_THREAD", "TOKENIZERS_PARALLELISM")
+THREAD_ENV = ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS",
+              "VECLIB_MAXIMUM_THREADS", "RAYON_NUM_THREADS", "TOKENIZERS_PARALLELISM")
 
 
 SECRET_NAME = re.compile(r"KEY|SECRET|TOKEN|PASSWORD|CREDENTIAL", re.I)

@@ -48,44 +48,31 @@ See [execution and comparison](docs/ops/NATIVE_EXECUTION.md) and [candidate comm
 
 ## Pipeline catalogue
 
-The authoritative tiering is `configs/pipeline_classification.json`; run groups
-are in `configs/pipelines/formal_pipelines.json`.
+The active business selection is `configs/pipelines/primary_review.json`.
+There are exactly seven active cases. Historical classification and run groups
+remain available for compatibility, not as the current business list.
 
-| Tier | Pipeline | Modality | Engines |
+| Case | Pipeline | Modality | Comparison |
 |---|---|---|---|
-| core | `pipeline_text_fineweb_full_min` | text | Daft, DJ |
-| core | `text_corpus_minhash_dedup` | text | Daft, DJ |
-| core | `pipeline_text_vectorize_full_min` | text | Daft |
-| core | `image_laion_clean_canonical` | image | Daft, DJ |
-| core | `image_coco_audit` | image | Daft, DJ |
-| core | `audio_asr_prep_canonical` | audio | Daft, DJ |
-| core | `video_clip_etl_canonical` | video | Daft, DJ |
-| core | `video_scene_split_etl` | video | Daft, DJ |
-| core | `video_vectorize_cpu` | video | Daft, DJ |
-| core | `pipeline_pdf_full_min` | PDF | Daft |
-| core | `pipeline_ad_nuscenes_min` | AD | Daft |
-| framework parity | `text_anti_join_test` | text | Daft |
-| engine best | `pipeline_image_full_min`, `pipeline_video_full_min` | image, video | Daft |
-| deep extension | `pipeline_ad_nuscenes_deep` | AD | Daft |
-| deep extension | `pipeline_ad_hardcase_nuscenes` | AD | Daft |
-| deep extension | `pipeline_ad_video_rosbag_ingest`, `pipeline_ad_video_gop_dataloader` | AD video | Daft |
-| divergent candidate | `pipeline_text_fineweb_minhash_lsh` | text | Daft, DJ |
+| BM-TXT-02 | `pipeline_text_fineweb_minhash_lsh` | text | Daft and DJ; different hash families |
+| BM-IMG-01 | `pipeline_image_full_min` | image curation | Same-version Daft baseline; model placeholders remain explicit |
+| BM-AUD-01 | `audio_asr_prep_canonical` | ASR preparation | Daft preparation and physical slicing, no ASR inference |
+| BM-VID-01 | `video_scene_split_etl` | long-video splitting | Daft, FFmpeg and PyAV |
+| BM-PDF-01 | `pipeline_pdf_full_min` | PDF parsing and vectors | Six-table deep entry, no complete DJ comparator |
+| BM-AD-05 | `pipeline_ad_video` | AD video | One pipeline: construction, rosbag ingestion and video processing; external engine/B1 integration required |
+| BM-VEC-01 | `pipeline_lance_vector_search` | vector search | Native Lance V0 or explicitly identified V0/OPT |
 
-- **core** — formal business pipelines: real compute, results written to Lance,
-  no stub operators.
-- **framework parity** — mechanism alignment, not a business result.
-- **engine best** — single-engine tuning; contains GPU/model steps that run as
-  deterministic mocks, so it is excluded from the CPU fairness table.
-- **deep extension** — extended chains beyond the core set; each has its own
-  golden contract.
-- **divergent candidate** — both engines implement the algorithm differently
-  (e.g. different MinHash hash families); each engine is checked against its own
-  frozen per-ID expectation before timings are compared.
+The [case table](docs/ops/BENCHMARK_CASE_TABLE.md) and its
+[Excel version](docs/ops/BENCHMARK_CASE_TABLE.xlsx) describe entry points,
+resource policy and data readiness. `scripts/pipelines/run_primary_pipeline.py`
+dispatches these seven cases. Ray budgets, partitions and worker settings are
+recorded and checked; active selection is not formal performance acceptance.
+The video ingest and GOP dataloader scripts are internal stages of one business
+pipeline, not two additional active cases. Optional media-engine tools are not
+distributed here; that route requires a reviewed external integration.
 
-The remaining task files are operator-level attribution benchmarks (`*_bench`),
-file-manifest and scale input variants of the core pipelines, structural smoke
-tests and a Daft-only candidate MinHash-LSH pipeline. See
-[docs/ops/USER_MANUAL.md](docs/ops/USER_MANUAL.md) §9.
+Legacy task files and fixed team baselines remain available. Historical groups
+in `configs/pipelines/formal_pipelines.json` do not silently migrate those runs.
 
 ## Repository layout
 
@@ -121,11 +108,11 @@ tests and a Daft-only candidate MinHash-LSH pipeline. See
    python3 -m pytest tests/ -q
    ```
 
-4. Smoke the core matrix and run one pipeline:
+4. Inspect the current launch plan, then run a small TXT-02 workload:
 
    ```bash
-   PROFILE_NAME=smoke ROUNDS=1 bash scripts/validation/run_canonical_media_regression.sh
-   TASK=pipeline_text_fineweb_full_min PROFILE_NAME=smoke ROUNDS=1 bash scripts/pipelines/run_pipeline.sh
+   python scripts/pipelines/run_primary_pipeline.py text --profile smoke --ray-num-cpus 4 --out-dir output/text --dry-run
+   python scripts/pipelines/run_primary_pipeline.py text --profile smoke --ray-num-cpus 4 --out-dir output/text
    ```
 
 ## Reading a result

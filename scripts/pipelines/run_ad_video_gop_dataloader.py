@@ -58,7 +58,7 @@ def main() -> int:
     ap.add_argument("--udf-batch-size", type=int, default=64)
     ap.add_argument("--decode-threads", type=int, default=1,
                     help="线程档：1 = 默认档（B 单线程、E 不设线程变量，验收用）；>1 = 部署配置实验，"
-                         "B 用帧级线程、E 设 LANCE_FFMPEG_DECODER_THREAD 同值")
+                         "B 用帧级线程、E 设 LANCE_FFMPEG_DECODER_THREADS 同值")
     ap.add_argument("--batches-per-query", type=int, default=1, help="每个计时窗口（一次 Daft 查询）的 batch 数")
     ap.add_argument("--worker-tensor-size", default=None,
                     help="公共缩放 + worker 内组装，如 1280x704（普通相机）；不给 = 原分辨率、driver 组装")
@@ -74,12 +74,12 @@ def main() -> int:
     args = ap.parse_args()
     paths = tuple(x.strip() for x in args.paths.split(",") if x.strip())
 
-    from runner.ad_video_gop_dataloader import MEDIA_DECODER_THREAD_ENV
+    from runner.ad_video_gop_dataloader import MEDIA_DECODER_THREADS_ENV
     if "e" in paths:
         # 引擎线程变量由线程档决定、不继承 shell；须在 Ray 起 worker 之前设好，worker 才会继承同一值
-        os.environ.pop(MEDIA_DECODER_THREAD_ENV, None)
+        os.environ.pop(MEDIA_DECODER_THREADS_ENV, None)
         if args.decode_threads > 1:
-            os.environ[MEDIA_DECODER_THREAD_ENV] = str(args.decode_threads)
+            os.environ[MEDIA_DECODER_THREADS_ENV] = str(args.decode_threads)
 
     import daft
     if args.use_ray:
@@ -91,6 +91,8 @@ def main() -> int:
     else:
         daft.set_runner_native()
 
+    from runner.ray_profile import record_primary_runtime
+    record_primary_runtime("ads_decode")
     from runner.ad_video_gop_dataloader import ExecConfig, load_ingest_result, run_ad_video_gop_dataloader
     cfg = ExecConfig(runner="ray" if args.use_ray else "native", ray_num_cpus=args.ray_num_cpus,
                      partitions=args.partitions, udf_concurrency=args.udf_concurrency,

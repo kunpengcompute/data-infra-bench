@@ -79,6 +79,9 @@ def physical_cores(sys_root: Path = Path("/sys")) -> list[PhysicalCore]:
 def pick_cpus(n_cores: int, numa: str, cores: list[PhysicalCore] | None = None) -> tuple[list[int], list[int]]:
     """选 n_cores 个物理核：single = 全在一个 NUMA 节点；spread = 各节点均分。返回 (cpus, mems)。"""
     cores = physical_cores() if cores is None else cores
+    if os.environ.get("VOLC_PRIMARY_EXECUTION"):
+        allowed = os.sched_getaffinity(0)
+        cores = [core for core in cores if core.cpu in allowed]
     by_node: dict[int, list[PhysicalCore]] = {}
     for c in cores:
         by_node.setdefault(c.node, []).append(c)
@@ -297,8 +300,8 @@ def evict_page_cache(paths: Sequence[Path]) -> dict[str, Any]:
 
 def thread_env(n_cores: int) -> dict[str, str]:
     """Lance 计算与 IO 线程数设为档位核数（并记录）。"""
-    return {"LANCE_CPU_THREAD": str(n_cores), "LANCE_IO_THREAD": str(n_cores),
-            "OMP_NUM_THREAD": str(n_cores), "OPENBLAS_NUM_THREAD": str(n_cores)}
+    return {"LANCE_CPU_THREADS": str(n_cores), "LANCE_IO_THREADS": str(n_cores),
+            "OMP_NUM_THREADS": str(n_cores), "OPENBLAS_NUM_THREADS": str(n_cores)}
 
 
 def run_limited(argv: Sequence[str], tier: dict[str, Any], *, env: dict[str, str] | None = None,

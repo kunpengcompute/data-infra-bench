@@ -32,7 +32,7 @@ def main():
     init_args = ray_init_args(2)
     init_args.update(object_store_memory=256*1024**2, _memory=1024**3, _temp_dir=temporary_ray_dir)
     init_args.setdefault("runtime_env", {}).setdefault("env_vars", {}).update(
-        PYTHONPATH=str(ROOT), OMP_NUM_THREAD="1", OPENBLAS_NUM_THREAD="1", RAYON_NUM_THREAD="2")
+        PYTHONPATH=str(ROOT), OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1", RAYON_NUM_THREADS="2")
     ray.init(address="local", include_dashboard=False, **init_args)
     daft.set_runner_ray()
     profile = {"use_ray": True, "ray_num_cpus": 2, "materialize_policy": "end",

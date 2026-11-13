@@ -1,5 +1,5 @@
 {
-  "_ruling": "设计裁定 2026-07-03 Phase 0 裁定②：14 条 pipeline 四分层。core 进正式表(须 compute+入湖 Lance，不得含 stub_todo)；parity=机制对齐；engine_best=含 CLIP/VLM/GPU/model stub 不进 CPU 正式表；legacy_debug=旧/smoke/test-only。",
+  "_ruling": "历史 14 条分层，保留作既有基线与回归分类，不是当前启用清单。当前只启用 primary_review.json 的七条业务，统一 run_primary_pipeline.py 启动；AD 视频入湖与 dataloader 只是内部阶段。历史 core/parity/engine_best/legacy_debug 合同不据此改写。",
   "core_business": [
     "pipeline_text_fineweb_full_min",
     "text_corpus_minhash_dedup",

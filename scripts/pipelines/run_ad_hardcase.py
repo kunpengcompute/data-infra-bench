@@ -30,8 +30,8 @@ if str(_REPO_ROOT) not in sys.path:
 
 # 同 bench_capture.sh 的线程钉死口径：必须在 numpy 首次 import 前设。OpenBLAS 线程池调用后自旋
 # (blas_thread_server)，不钉时会吃掉大量进程 CPU 采样，Rust 占比归因失真。显式设置优先。
-_THREAD_ENV = ("OPENBLAS_NUM_THREAD", "OMP_NUM_THREAD", "MKL_NUM_THREAD",
-               "NUMEXPR_NUM_THREAD", "VECLIB_MAXIMUM_THREAD")   # 与 bench_capture.sh / perf_lock 要求一致
+_THREAD_ENV = ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS",
+               "NUMEXPR_NUM_THREADS", "VECLIB_MAXIMUM_THREADS")   # 与 bench_capture.sh / perf_lock 要求一致
 for _k in _THREAD_ENV:
     os.environ.setdefault(_k, "1")
 

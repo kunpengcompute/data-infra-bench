@@ -489,11 +489,11 @@ def test_native_propagation_rejects_bad_timeout(monkeypatch, raw):
 def test_native_propagation_threads_env(monkeypatch):
     from runner.native_propagation import native_propagation_threads
 
-    monkeypatch.delenv("VOLC_DEDUP_NATIVE_THREAD", raising=False)
+    monkeypatch.delenv("VOLC_DEDUP_NATIVE_THREADS", raising=False)
     assert native_propagation_threads() == 5
-    monkeypatch.setenv("VOLC_DEDUP_NATIVE_THREAD", "12")
+    monkeypatch.setenv("VOLC_DEDUP_NATIVE_THREADS", "12")
     assert native_propagation_threads() == 12
-    monkeypatch.setenv("VOLC_DEDUP_NATIVE_THREAD", "0")
+    monkeypatch.setenv("VOLC_DEDUP_NATIVE_THREADS", "0")
     with pytest.raises(ValueError):
         native_propagation_threads()
 

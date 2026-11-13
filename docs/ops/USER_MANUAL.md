@@ -2,6 +2,10 @@
 
 本文说明如何运行 benchmark、如何验收产物、如何读取结果。安装见 [INSTALL_DEPLOY.md](INSTALL_DEPLOY.md)，输入准备见 [../data/REAL_DATA_BENCHMARK.md](../data/REAL_DATA_BENCHMARK.md)，扩展链见 [EXTENDED_PIPELINES.md](EXTENDED_PIPELINES.md)。术语见 [../GLOSSARY.md](../GLOSSARY.md)。
 
+当前只启用[用例表](BENCHMARK_CASE_TABLE.md)中的七条业务，统一从 `scripts/pipelines/run_primary_pipeline.py` 启动。TXT-02 是文本主线；AD 视频是一条包含构建、rosbag 入湖和视频处理的 pipeline；Lance 向量检索也在同一张表中。仅有完整对应实现时才提供 DJ 全链对照，不强造对照关系。
+
+典配默认 cross_arch；小规模检查显式指定 `--profile smoke --ray-num-cpus 4`。保存启动与运行时资源证据，实际 Ray 核数、执行器或线程环境不符就报错。多个单核 worker 并行不是整条单线程；内部串行步骤与未提供的外部扩展不能宣称已经消除。
+
 ## 1. 前置条件
 
 ```bash
@@ -16,7 +20,8 @@ python3 scripts/pipelines/summarize_dataset_totals.py --group core_dual_engine -
 ## 2. 运行单条 pipeline
 
 ```bash
-TASK=pipeline_text_fineweb_full_min PROFILE_NAME=smoke ROUNDS=1 bash scripts/pipelines/run_pipeline.sh
+python scripts/pipelines/run_primary_pipeline.py text --profile smoke --ray-num-cpus 4 --out-dir output/text
+# Historical direct-engine comparison remains available where applicable:
 TASK=audio_asr_prep_canonical ENGINES="daft_ray datajuicer_native" PROFILE_NAME=smoke ROUNDS=1 \
   bash scripts/pipelines/run_pipeline.sh
 ```
@@ -32,6 +37,8 @@ TASK=audio_asr_prep_canonical ENGINES="daft_ray datajuicer_native" PROFILE_NAME=
 | `FAIR_PROFILE` | 覆盖 cluster profile 的 JSON | 配置默认值 |
 
 ## 3. 分组运行
+
+本节旧分组保留作兼容和回归，不代表当前启用的七条业务。专用视频和向量入口不要交给通用算子 runner。
 
 ```bash
 GROUP=core_dual_engine PROFILE_NAME=smoke ROUNDS=1 bash scripts/pipelines/run_all_pipelines.sh

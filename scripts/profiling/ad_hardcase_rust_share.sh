@@ -18,8 +18,8 @@ CTL="$OUT/.perf_ctl.fifo"; ACK="$OUT/.perf_ack.fifo"
 rm -f "$CTL" "$ACK"; mkfifo "$CTL" "$ACK"
 trap 'rm -f "$CTL" "$ACK"' EXIT
 
-export OPENBLAS_NUM_THREAD="${OPENBLAS_NUM_THREAD:-1}" OMP_NUM_THREAD="${OMP_NUM_THREAD:-1}" \
-       MKL_NUM_THREAD="${MKL_NUM_THREAD:-1}"
+export OPENBLAS_NUM_THREADS="${OPENBLAS_NUM_THREADS:-1}" OMP_NUM_THREADS="${OMP_NUM_THREADS:-1}" \
+       MKL_NUM_THREADS="${MKL_NUM_THREADS:-1}"
 VOLC_PERF_CTL_FIFO="$CTL" VOLC_PERF_ACK_FIFO="$ACK" \
   perf record -F "$FREQ" --delay=-1 --control "fifo:$CTL,$ACK" -o "$OUT/perf.data" -- \
   "$PY" "$REPO/scripts/pipelines/run_ad_hardcase.py" --tier "$TIER" \

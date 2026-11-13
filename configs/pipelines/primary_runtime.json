@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "profile_source": "configs/ray_profile.json",
+  "default_profile": "cross_arch",
+  "smoke_cpus": 4,
+  "worker_cpu_slots": 1,
+  "worker_library_threads_per_slot": 1,
+  "parallelism": "derive partitions and actor pool total from the selected CPU budget; cap by available input units, never use barrier_n1_v1 in this launcher",
+  "native_vector": "Ray reserves the selected job CPU budget; Lance per-tier cgroups/cpuset and explicit native pools still govern each measurement. Sequential latency and concurrent QPS are separate passes.",
+  "legacy": "No task defaults or historical group membership is changed by this policy. Resource changes are recorded as a new launch profile, never retroactively applied to old results."
+}

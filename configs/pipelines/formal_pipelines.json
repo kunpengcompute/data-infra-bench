@@ -1,6 +1,6 @@
 {
   "version": "2026-06-30",
-  "description": "Single source of truth for formal pipeline runs. The core 4-modality matrix is closed; the full 14-pipeline dual-engine matrix is not closed. smoke proves functionality; fair_e2e proves the fair-run path; scale is reserved for representative performance after per-pipeline data thresholds are frozen.",
+  "description": "Historical run groups retained for baseline compatibility and regression. The currently enabled seven business pipelines are in configs/pipelines/primary_review.json and launch through scripts/pipelines/run_primary_pipeline.py. These old 4/14-task groups are not the current business selection. smoke proves functionality, not representative performance.",
   "defaults": {
     "profile_name": "smoke",
     "smoke_rounds": 1,

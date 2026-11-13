@@ -163,6 +163,9 @@ def main() -> int:
         else:
             daft.set_runner_ray(address="local")
 
+    if use_ray:
+        from runner.ray_profile import record_primary_runtime
+        record_primary_runtime("audio")
     if args.candidate_mode:
         from runner.media_e2e_candidate import run_candidate
         record = run_candidate("audio", objects_lance, pipeline, args.segments_out,

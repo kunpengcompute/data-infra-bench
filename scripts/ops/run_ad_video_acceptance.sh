@@ -1,6 +1,7 @@
 #!/bin/bash
-# 视频处理总入口 pipeline_ad_video 的正确性验收：在 Ray 上跑一次 A–I（入湖、媒体表、PyAV B2 与 Lance 动态库引擎 E 取帧），
-# 再跑一次 golden。正式运行统一用 Ray；本地执行器只作开发调试（run_ad_video.py 不加 --use-ray），不在此验收。
+# 当前默认：一条 AD pipeline，从原始 nuScenes 构建、入湖到 B1/引擎视频处理。
+# 功能成功仍保留新合同未批准的 formal=false；不借旧 golden 宣称正式验收。
+# AD_VIDEO_LEGACY=1 显式恢复下方旧 B2/E 正确性验收流程，历史基线参数不变。
 # 每一步按真实退出码判定，任一失败整体退出码为 1。不产出性能结论。
 # 用法（仓库根目录）：
 #   VOLC_DE_BENCH_ROOT=... PY_B=... PY_E=... FORK_ROOT=... bash scripts/ops/run_ad_video_acceptance.sh [OUT 目录]
@@ -17,6 +18,23 @@ cd "$(dirname "$0")/../.."
 : "${PY_B:?先 export PY_B}"
 : "${PY_E:?先 export PY_E}"
 : "${FORK_ROOT:?先 export FORK_ROOT}"
+if [[ "${AD_VIDEO_LEGACY:-0}" != "1" ]]; then
+  : "${NUSC_ROOT:?当前总入口需要原始 nuScenes，先 export NUSC_ROOT}"
+  : "${B1_OFFICIAL:?先 export B1_OFFICIAL 指定冻结的 B1 official.py}"
+  for old_option in RAY_PARTITIONS RAY_UDF_CONCURRENCY BATCHES_PER_QUERY SHAPES ROUNDS; do
+    if [[ -n "${!old_option:-}" ]]; then
+      echo "[ad-video][ERR] $old_option 属于旧分阶段配置；当前入口从典配/active_launch取值，旧复跑请显式 AD_VIDEO_LEGACY=1" >&2
+      exit 2
+    fi
+  done
+  CURRENT=(ads --profile "${PRIMARY_PROFILE:-cross_arch}" --nusc-root "$NUSC_ROOT"
+           --tier "${TIER:-s0}" --sample-count "${SAMPLE_COUNT:-12}"
+           --media-python "$PY_E" --media-fork-root "$FORK_ROOT" --official "$B1_OFFICIAL"
+           --out-dir "${1:-$VOLC_DE_BENCH_ROOT/bench-results/ad_video_$(date +%Y%m%d_%H%M%S)}")
+  [[ -n "${RAY_CPUS:-}" ]] && CURRENT+=(--ray-num-cpus "$RAY_CPUS")
+  export LD_LIBRARY_PATH="$(dirname "$(dirname "$PY_B")")/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+  exec "$PY_B" scripts/pipelines/run_primary_pipeline.py "${CURRENT[@]}"
+fi
 TIER=${TIER:-s10}
 RAY_CPUS=${RAY_CPUS:-16}
 RAY_PARTITIONS=${RAY_PARTITIONS:-4}

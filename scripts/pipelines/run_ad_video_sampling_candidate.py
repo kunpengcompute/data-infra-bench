@@ -44,6 +44,7 @@ def main() -> int:
     ap.add_argument("--bag-root", default=None)
     ap.add_argument("--build-nusc-root", default=None, help="给出则先跑构建段（单独计时）")
     ap.add_argument("--build-workers", type=int, default=6)
+    ap.add_argument("--ray-build", action="store_true", help="统一任务入口将构建编码任务也交给 Ray")
     ap.add_argument("--reuse-ingest", default=None, help="已有入湖 --result-json；给出则跳过构建与入湖")
     ap.add_argument("--sample-count", type=int, required=True, help="要采的 rt10 批数（每批 18 个目标）")
     ap.add_argument("--sample-seed", type=int, default=20261112)
@@ -57,6 +58,8 @@ def main() -> int:
     ap.add_argument("--use-ray", action="store_true")
     ap.add_argument("--ray-num-cpus", type=int, default=None)
     ap.add_argument("--partitions", type=int, default=1)
+    ap.add_argument("--ingest-partitions", type=int, default=None,
+                    help="统一入口显式传入的入湖分区；不给时保留历史入湖默认")
     ap.add_argument("--udf-concurrency", type=int, default=1)
     ap.add_argument("--rounds", type=int, default=1)
     ap.add_argument("--out-dir", required=True)
@@ -91,6 +94,7 @@ def main() -> int:
                 "--result-json", str(ingest_result), "--metrics-json", str(out / "ingest_metrics.json"), *ray]
         argv += ["--tables-dir", args.tables_dir] if args.tables_dir else []
         argv += ["--bag-root", args.bag_root] if args.bag_root else []
+        argv += ["--partitions", str(args.ingest_partitions)] if args.ingest_partitions is not None else []
         t0 = time.perf_counter()
         if not _run("入湖", argv, out / "ingest.log", env):
             return 1

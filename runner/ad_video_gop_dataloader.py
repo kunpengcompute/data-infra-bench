@@ -107,7 +107,7 @@ class MediaEnginePreflightError(RuntimeError):
 # + 补齐 python/Cargo.lock）。只认精确提交号：历史 dfda45ff / legacy-build 与任何后代都标 legacy，只作对照。
 MEDIA_ENGINE_CURRENT_COMMIT = "b76ee5ba15d88c72d0ea3982e941f1623dc0ddf1"
 # FFmpeg provider 的部署期线程配置；未设置 = 引擎默认严格单线程，设置时引擎同时绑定帧级线程。
-MEDIA_DECODER_THREAD_ENV = "LANCE_FFMPEG_DECODER_THREAD"
+MEDIA_DECODER_THREADS_ENV = "LANCE_FFMPEG_DECODER_THREADS"
 MEDIA_BUILD_STAMP_KEYS = ("source_rev", "dirty", "python_extension_sha256", "engine_sha256")
 
 
@@ -616,7 +616,7 @@ def _decode_hevc(raw: bytes, threads: int = 1) -> list[Any]:
     decoder = av.CodecContext.create("hevc", "r")
     decoder.thread_count = int(threads)
     if threads > 1:
-        decoder.thread_type = "FRAME"   # 与引擎的 LANCE_FFMPEG_DECODER_THREAD 同为帧级线程；AUTO 会叠加 SLICE
+        decoder.thread_type = "FRAME"   # 与引擎的 LANCE_FFMPEG_DECODER_THREADS 同为帧级线程；AUTO 会叠加 SLICE
     frames: list[Any] = []
     for packet in decoder.parse(raw):
         frames.extend(decoder.decode(packet))
@@ -1216,10 +1216,10 @@ def check_media_decoder_threads(decoder_threads: int, generation: str, env_value
     """B 与 E 的线程档必须同时设置：1 = 两边默认（E 不设变量），>1 = E 设同值并绑定帧级线程。"""
     expected = None if int(decoder_threads) == 1 else str(int(decoder_threads))
     if expected is not None and generation != "current":
-        raise MediaEnginePreflightError(f"{generation} 引擎没有 {MEDIA_DECODER_THREAD_ENV}，只能跑默认档 decode_threads=1")
+        raise MediaEnginePreflightError(f"{generation} 引擎没有 {MEDIA_DECODER_THREADS_ENV}，只能跑默认档 decode_threads=1")
     if env_value != expected:
         raise MediaEnginePreflightError(
-            f"线程档不对等：decode_threads={decoder_threads} 要求 {MEDIA_DECODER_THREAD_ENV}="
+            f"线程档不对等：decode_threads={decoder_threads} 要求 {MEDIA_DECODER_THREADS_ENV}="
             f"{'未设置' if expected is None else expected}，实际 {'未设置' if env_value is None else env_value}")
     return expected
 
@@ -1278,7 +1278,7 @@ def media_engine_preflight(media_uri: str | Path | None, engine_path: str | Path
     if generation != "current" and not allow_legacy:
         raise MediaEnginePreflightError(
             f"fork 提交 {actual_commit[:8]} 不是正式基线 {MEDIA_ENGINE_CURRENT_COMMIT[:8]}；对照运行须显式 --allow-legacy-media-engine")
-    threads_env = check_media_decoder_threads(decoder_threads, generation, os.environ.get(MEDIA_DECODER_THREAD_ENV))
+    threads_env = check_media_decoder_threads(decoder_threads, generation, os.environ.get(MEDIA_DECODER_THREADS_ENV))
     return {"available": True, "api_signature": str(inspect.signature(method)),
             "engine_path": str(p.resolve()), "engine_sha256": actual["engine_sha256"],
             "media_uri": str(media_uri), "media_version": int(ds.version), "build_record": record,
@@ -1331,7 +1331,7 @@ def _make_e(cfg: ExecConfig, media: Mapping[str, Any]):
         def __call__(self, targets):
             from lance.dataset import MediaFrame
             out, pid = [], os.getpid()
-            env = os.environ.get(MEDIA_DECODER_THREAD_ENV, "")
+            env = os.environ.get(MEDIA_DECODER_THREADS_ENV, "")
             for tl in targets.to_pylist():
                 items: list[dict[str, Any] | None] = [None] * len(tl)
                 groups: dict[str, list[tuple[int, int]]] = {}

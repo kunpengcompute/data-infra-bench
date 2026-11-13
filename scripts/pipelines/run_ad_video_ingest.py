@@ -24,8 +24,8 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
-_THREAD_ENV = ("OPENBLAS_NUM_THREAD", "OMP_NUM_THREAD", "MKL_NUM_THREAD",
-               "NUMEXPR_NUM_THREAD", "VECLIB_MAXIMUM_THREAD")
+_THREAD_ENV = ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS",
+               "NUMEXPR_NUM_THREADS", "VECLIB_MAXIMUM_THREADS")
 for _k in _THREAD_ENV:
     os.environ.setdefault(_k, "1")
 
@@ -74,6 +74,8 @@ def main() -> int:
             print(f"[ad-video-ingest] native runner 忽略 --partitions={args.partitions}")
             args.partitions = None
 
+    from runner.ray_profile import record_primary_runtime
+    record_primary_runtime("ads_ingest")
     from paths import resolve_data_path
     from runner.ad_video_rosbag_ingest import run_ad_video_ingest
 

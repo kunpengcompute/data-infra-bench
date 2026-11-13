@@ -137,8 +137,34 @@ def _tool_versions() -> dict[str, str]:
     return {"ffmpeg": ff, "x265": x265, "rosbags": getattr(rosbags, "__version__", "unknown")}
 
 
+def encode_jobs(jobs, workers, *, use_ray=False, ray_num_cpus=None):
+    if workers < 1:
+        raise ValueError("encoding workers must be positive")
+    if not use_ray:
+        with ProcessPoolExecutor(max_workers=workers, mp_context=multiprocessing.get_context("spawn")) as ex:
+            return list(ex.map(_encode, jobs))
+    import ray
+    from runner.ray_profile import effective_ray_cpus, ray_init_args, record_primary_runtime
+    cpus = effective_ray_cpus(ray_num_cpus)
+    if not cpus or workers > cpus:
+        raise ValueError("encoding workers must fit the explicit Ray CPU budget")
+    owned = not ray.is_initialized()
+    if owned:
+        ray.init(address="local", include_dashboard=False, **ray_init_args(cpus))
+    try:
+        record_primary_runtime("ads_build", require_daft=False)
+        encode = ray.remote(num_cpus=1)(_encode)
+        results = []
+        for offset in range(0, len(jobs), workers):
+            results.extend(ray.get([encode.remote(job) for job in jobs[offset:offset + workers]]))
+        return results
+    finally:
+        if owned:
+            ray.shutdown()
+
+
 def build(tables_dir: Path, nusc_root: Path, tier_name: str, out_root: Path, workers: int,
-          tiers_cfg: Path = TIERS_CFG) -> dict:
+          tiers_cfg: Path = TIERS_CFG, *, use_ray=False, ray_num_cpus=None) -> dict:
     from runner.ad_hardcase import resolve_scene_tokens
     tier = load_video_tier(tiers_cfg, tier_name, tables_dir.name)
     enc, cams = tier["encoder"], tier["cameras"]
@@ -153,8 +179,7 @@ def build(tables_dir: Path, nusc_root: Path, tier_name: str, out_root: Path, wor
     jobs = [{"key": key, "encoder": enc, "files": [str(nusc_root / r["filename"]) for r in rows],
              "out": str(out_dir / "streams" / name_of[key[0]] / f"{key[1]}.hevc")} for key, rows in frames.items()]
     t0 = time.perf_counter()
-    with ProcessPoolExecutor(max_workers=workers, mp_context=multiprocessing.get_context("spawn")) as ex:
-        encoded = dict(zip([j["key"] for j in jobs], ex.map(_encode, jobs)))
+    encoded = dict(zip([j["key"] for j in jobs], encode_jobs(jobs, workers, use_ray=use_ray, ray_num_cpus=ray_num_cpus)))
     t_enc = time.perf_counter() - t0
     bags, streams_meta = [], []
     for sc in scene_tokens:
@@ -212,6 +237,8 @@ def main() -> int:
     ap.add_argument("--tier", required=True)
     ap.add_argument("--out", default="fixtures/ad_video", help="相对路径按 $VOLC_DE_BENCH_ROOT 解析")
     ap.add_argument("--workers", type=int, default=min(8, os.cpu_count() or 1))
+    ap.add_argument("--use-ray", action="store_true", help="schedule encoding jobs with Ray instead of the legacy process pool")
+    ap.add_argument("--ray-num-cpus", type=int, default=None)
     ap.add_argument("--freeze", action="store_true", help="把 bag rollup 写入 configs/ad_video_tiers.json（已冻结则只核对）")
     ap.add_argument("--freeze-existing", action="store_true",
                     help="不重新生成：按已有 bag_manifest 逐文件复核 sha 后冻结 rollup（冻结的就是磁盘上这批 bag）")
@@ -232,7 +259,8 @@ def main() -> int:
         print(f"[build_nusc_h265_rosbag] tier={args.tier} verified {len(man['bags'])} bags "
               f"rollup={rollup[:16]} freeze={freeze(args.tier, rollup)}")
         return 0
-    m = build(tables_dir, nusc_root, args.tier, out_root, args.workers)
+    m = build(tables_dir, nusc_root, args.tier, out_root, args.workers,
+              use_ray=args.use_ray, ray_num_cpus=args.ray_num_cpus)
     msg = f"[build_nusc_h265_rosbag] tier={args.tier} bags={len(m['bags'])} streams={len(m['streams'])} " \
           f"frames={m['n_frames']} key={m['n_key_frames']} rollup={m['bag_rollup_sha256'][:16]} " \
           f"encode={m['encode_seconds']}s -> {out_root / args.tier}"

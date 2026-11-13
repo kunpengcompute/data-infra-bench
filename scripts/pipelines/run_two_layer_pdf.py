@@ -70,6 +70,8 @@ def main() -> int:
             ray.init(address="local", ignore_reinit_error=True, include_dashboard=False,
                      **ray_init_args(effective_ray_cpus(args.ray_num_cpus)))
         daft.set_runner_ray()
+        from runner.ray_profile import record_primary_runtime
+        record_primary_runtime("pdf")
 
     # manifest 路径：登记表在**仓库**(configs/)，历史输入 manifest 在**数据根**——
     # 两处都试，仓库根优先，首个存在的胜（避免把 configs/ 误拼到数据根找不到）。

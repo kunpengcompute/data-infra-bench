@@ -65,7 +65,7 @@ def test_pick_cpus_one_thread_per_physical_core(tmp_path):
 
 def test_thread_env_matches_core_count():
     env = vr.thread_env(12)
-    assert env["LANCE_CPU_THREAD"] == env["LANCE_IO_THREAD"] == "12"
+    assert env["LANCE_CPU_THREADS"] == env["LANCE_IO_THREADS"] == "12"
 
 
 def test_tier_config_is_consistent():

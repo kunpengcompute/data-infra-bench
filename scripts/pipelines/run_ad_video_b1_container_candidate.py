@@ -54,6 +54,8 @@ def main() -> int:
     else:
         daft.set_runner_native()
 
+    from runner.ray_profile import record_primary_runtime
+    record_primary_runtime("ads_b1")
     from runner.ad_video_b1_container import run_b1c_candidate
     from runner.ad_video_gop_dataloader import ExecConfig, load_ingest_result
     ingest = load_ingest_result(args.ingest_result)

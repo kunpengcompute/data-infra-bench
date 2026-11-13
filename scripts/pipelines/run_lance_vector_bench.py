@@ -282,6 +282,7 @@ def main(argv: list[str] | None = None) -> int:
             p.add_argument("--out", required=True)
             p.add_argument("--opt-build", type=Path, default=None,
                            help="Explicit V0/OPT candidate identity JSON; separate environments, no required PCA/SVE")
+            p.add_argument("--baseline-only", action="store_true", help="Run only the frozen V0 baseline, without PCA/SVE variants")
             p.add_argument("--tiers", default=None, help="逗号分隔；默认取任务文件")
             p.add_argument("--build-tier", default=None)
             p.add_argument("--configs", default=None, help="只跑这些配置（逗号分隔，如 IVF_RQ_b1,IVF_RQ_b1_pca256）")
@@ -294,6 +295,13 @@ def main(argv: list[str] | None = None) -> int:
     a = ap.parse_args(argv)
     cfg = _load(CONFIG)
     task = _load(Path(a.task)) if getattr(a, "task", None) else {}
+    if getattr(a, "baseline_only", False):
+        if a.opt_build:
+            ap.error("--baseline-only and --opt-build are mutually exclusive")
+        cfg["builds"] = {"V0": cfg["builds"]["V0"]}
+        for machine in cfg["machines"].values():
+            machine["builds"] = ["V0"]
+        task["machine_builds"] = {machine: ["V0"] for machine in cfg["machines"]}
     if getattr(a, "opt_build", None):
         cfg, task = opt_candidate_profile(cfg, task, _load(a.opt_build))
         task["opt_identity_sha256"] = _sha(a.opt_build)

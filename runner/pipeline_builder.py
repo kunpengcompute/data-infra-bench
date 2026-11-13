@@ -446,6 +446,8 @@ def init_daft_runner(cluster_profile: dict[str, Any] | None) -> tuple[str, float
                 pass
         daft.set_runner_ray()
         _apply_actor_udf_timeout()
+    from runner.ray_profile import record_primary_runtime
+    record_primary_runtime("generic")
     return "daft_ray", time.perf_counter() - t0
 
 

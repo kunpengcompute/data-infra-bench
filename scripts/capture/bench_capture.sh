@@ -58,12 +58,12 @@ fi
 # 线程钉死(默认 1):并行已由 Ray ray_num_cpus 个 worker 在**行级**提供;算子内 numpy/cv2 的
 # OpenBLAS/OMP/MKL 线程池会与之嵌套 → 几十线程超额订阅自旋(blas_thread_server
 # 占去可观 cycles,污染跨架构 cycles/IPC)。钉死单线程 → 每 worker 单线程,per-core compute 口径才公平。
-# 媒体 ffmpeg 子进程不受影响。需要算子内多线程时 THREAD_PER_PROC= 覆盖。
-export OMP_NUM_THREAD="${THREAD_PER_PROC:-1}"
-export OPENBLAS_NUM_THREAD="${THREAD_PER_PROC:-1}"
-export MKL_NUM_THREAD="${THREAD_PER_PROC:-1}"
-export NUMEXPR_NUM_THREAD="${THREAD_PER_PROC:-1}"
-export VECLIB_MAXIMUM_THREAD="${THREAD_PER_PROC:-1}"
+# 媒体 ffmpeg 子进程不受影响。需要算子内多线程时 THREADS_PER_PROC= 覆盖。
+export OMP_NUM_THREADS="${THREADS_PER_PROC:-1}"
+export OPENBLAS_NUM_THREADS="${THREADS_PER_PROC:-1}"
+export MKL_NUM_THREADS="${THREADS_PER_PROC:-1}"
+export NUMEXPR_NUM_THREADS="${THREADS_PER_PROC:-1}"
+export VECLIB_MAXIMUM_THREADS="${THREADS_PER_PROC:-1}"
 
 # 性能锁运行时声明:fair_e2e profile 硬要求 ray_lifecycle/cache_mode(见 configs/perf_lock/fair_e2e.json),
 # 但 perf_lock 只从 PERF_LOCK_* env 读取。这里允许用简写 RAY_LIFECYCLE/CACHE_MODE/NUMA_POLICY/

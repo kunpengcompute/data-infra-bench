@@ -365,9 +365,8 @@ def test_stride_200_is_formal_but_explicitly_sampled(e2e, tmp_path):
     assert any("coverage_record_matches" in e for e in errors), errors
 
 
-def test_case_table_keeps_ten_cases_and_does_not_list_experimental_entry():
-    """pipeline_ad_video 是实验入口（task status），不进正式用例表；主表仍为 10 条。"""
-    import re
+def test_case_table_lists_one_ads_business_without_claiming_formal_acceptance():
+    """业务启用不等于正式验收；AD 父入口只占七条中的一个用例。"""
     from xml.etree import ElementTree as ET
     from zipfile import ZipFile
 
@@ -375,7 +374,16 @@ def test_case_table_keeps_ten_cases_and_does_not_list_experimental_entry():
     assert task["status"]["state"] == "experimental" and task["status"]["formal_matrix"] is False
     formal = json.loads((ROOT / "configs/pipelines/formal_pipelines.json").read_text())
     assert "pipeline_ad_video" not in formal["groups"]["target_14"]["tasks"]
-
+    ns = {"s": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
+    with ZipFile(ROOT / "docs/ops/BENCHMARK_CASE_TABLE.xlsx") as workbook:
+        assert workbook.testzip() is None
+        main = ET.fromstring(workbook.read("xl/worksheets/sheet1.xml"))
+        rows = main.findall("s:sheetData/s:row", ns)
+        assert len(rows) == 8
+        labels = ["".join(row.itertext()) for row in rows[1:]]
+        assert sum("BM-AD-05" in label for label in labels) == 1
+        assert not any("BM-AD-02" in label or "BM-AD-03" in label for label in labels)
+    assert task["active_launch"]["task_id"] == "pipeline_ad_video@v2"
 
 
 @pytest.mark.parametrize("field", ["coverage_mode", "shape_coverage", "stride", "batches", "shape_mode"])

@@ -6,11 +6,13 @@
 
 | 文档 | 内容 |
 |---|---|
+| [ops/BENCHMARK_CASE_TABLE.md](ops/BENCHMARK_CASE_TABLE.md) | 当前七条主用例、典配、统一启动与输入就绪边界 |
+| [ops/BENCHMARK_CASE_TABLE.xlsx](ops/BENCHMARK_CASE_TABLE.xlsx) | 从同名 Markdown 生成的六页工作簿 |
 | [ops/INSTALL_DEPLOY.md](ops/INSTALL_DEPLOY.md) | 安装：`xarch` / `xdj` 两套环境、系统依赖、版本核对 |
 | [ops/USER_MANUAL.md](ops/USER_MANUAL.md) | 使用：运行单条 pipeline 与分组、profile、两层媒体链、结果目录 |
 | [ops/NATIVE_EXECUTION.md](ops/NATIVE_EXECUTION.md) | 原生／UDF选择、真实物化、行数与有限数据预览比较 |
 | [ops/CORE_CANDIDATES.md](ops/CORE_CANDIDATES.md) | 文本、音频、视频、PDF及通用Lance优化候选命令 |
-| [ops/EXTENDED_PIPELINES.md](ops/EXTENDED_PIPELINES.md) | 扩展链：AD 危险场景挖掘、AD 视频入湖与 dataloader、文本近重复去重 |
+| [ops/EXTENDED_PIPELINES.md](ops/EXTENDED_PIPELINES.md) | 历史扩展链与组件；视频入湖和 dataloader 属于同一业务，外部引擎接口另供 |
 | [ops/CROSS_ARCH_BENCHMARK.md](ops/CROSS_ARCH_BENCHMARK.md) | 跨架构（ARM / x86）对比的公平性条件与步骤 |
 | [ops/BENCHMARK_COMPARISON_MATRIX.md](ops/BENCHMARK_COMPARISON_MATRIX.md) | 对比矩阵：按声明的配对条件生成任意引擎/变体/架构对比 |
 | [data/DATASET_SOURCING.md](data/DATASET_SOURCING.md) | 数据集来源与许可 |
@@ -31,8 +33,9 @@
 
 | 内容 | 位置 |
 |---|---|
-| Pipeline 分层 | `configs/pipeline_classification.json` |
-| 运行分组 | `configs/pipelines/formal_pipelines.json` |
+| 当前七条业务 | `configs/pipelines/primary_review.json` |
+| 当前统一启动资源 | `configs/pipelines/primary_runtime.json`、`configs/ray_profile.json` |
+| 历史分层／兼容回归组 | `configs/pipeline_classification.json`、`configs/pipelines/formal_pipelines.json` |
 | 产物正确性合同（golden） | `configs/golden_acceptance.json` |
 | 性能锁 profile | `configs/perf_lock/*.json` |
 | Scale 冻结门禁 | `configs/scale_freeze.json` |

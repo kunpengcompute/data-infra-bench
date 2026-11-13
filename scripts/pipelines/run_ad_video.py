@@ -83,6 +83,11 @@ def _build_bags(args, out: Path, env: dict[str, str]) -> dict | None:
     argv = ["scripts/data/build_nusc_h265_rosbag.py", "--tables-dir", str(_resolve_tables_dir(args.tables_dir)),
             "--nusc-root", args.build_nusc_root, "--tier", args.tier, "--out", str(build_root),
             "--workers", str(args.build_workers)]
+    if os.environ.get("VOLC_PRIMARY_EXECUTION"):
+        primary = json.loads(os.environ["VOLC_PRIMARY_EXECUTION"])
+        argv += ["--use-ray", "--ray-num-cpus", str(primary["ray_cpus"])]
+    elif getattr(args, "ray_build", False):
+        argv += ["--use-ray", "--ray-num-cpus", str(args.ray_num_cpus)]
     t0 = time.perf_counter()
     ok = _run("构建", argv, out / "build.log", env)
     build_s = time.perf_counter() - t0
@@ -104,6 +109,9 @@ def _build_bags(args, out: Path, env: dict[str, str]) -> dict | None:
 
 
 def main() -> int:
+    if any(arg == "--task" or arg.startswith("--task=") for arg in sys.argv[1:]):
+        from runner.ad_video_launch import main as launch_main
+        return launch_main()
     ap = argparse.ArgumentParser(description="AD 视频处理 pipeline 一键入口（构建 + 入湖 + 取帧）")
     ap.add_argument("--tier", required=True, help="configs/ad_video_tiers.json 的分档")
     ap.add_argument("--tables-dir", default=None)

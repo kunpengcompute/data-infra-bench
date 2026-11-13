@@ -46,7 +46,7 @@
     "s1": {"runner": ["native", "ray"], "ray_num_cpus": 16},
     "s3": {"native": {"partitions": 1, "udf_concurrency": 1}, "ray": {"ray_num_cpus": 16, "partitions": 4, "udf_concurrency": 4},
            "decode_threads": 1, "thread_tier": "default", "batches_per_query": 1, "udf_lifecycle": "per_query_window_cold"},
-    "notes": "验收档 default：B 路线 PyAV thread_count=1，E 不设 LANCE_FFMPEG_DECODER_THREAD；显式 4 线程 FRAME 是部署配置实验，单列，不混入验收。每次 S3 运行的实际配置整份写进其 run_result.exec_config，对拍工具要求全部运行的线程档与计时口径相同。"
+    "notes": "验收档 default：B 路线 PyAV thread_count=1，E 不设 LANCE_FFMPEG_DECODER_THREADS；显式 4 线程 FRAME 是部署配置实验，单列，不混入验收。每次 S3 运行的实际配置整份写进其 run_result.exec_config，对拍工具要求全部运行的线程档与计时口径相同。"
   },
   "timing": {
     "s1": "pipeline_ad_hardcase_nuscenes 自身的全链与分阶段墙钟，单独报告",

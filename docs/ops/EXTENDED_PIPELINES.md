@@ -2,6 +2,10 @@
 
 本文说明 core 之外的扩展链如何准备输入、运行与验收。通用安装与运行方式见 [INSTALL_DEPLOY.md](INSTALL_DEPLOY.md)、[USER_MANUAL.md](USER_MANUAL.md)。
 
+当前业务选型以[七条用例表](BENCHMARK_CASE_TABLE.md)为准。视频处理的当前父入口是 `run_ad_video.py --task tasks/pipeline_ad_video.json`，优先由 `run_primary_pipeline.py ads` 统一分发典配资源；下面入湖和 dataloader 是同一业务的内部阶段／历史排错方式，不是两条主用例。
+
+媒体引擎实现、媒体导入／构建记录工具及冻结 B1 接口属于外部集成，不包含在本公开范围内。完整两路启动前须提供这些经审核的依赖；不能因为本仓库有父级编排代码就宣称无扩展即可运行。旧 B2/E 脚本复跑需要显式 `AD_VIDEO_LEGACY=1`，不替代新父级合同。
+
 | Pipeline | 分层 | 入口 | 本文章节 |
 |---|---|---|---|
 | `pipeline_ad_video_rosbag_ingest` | deep_extension | `scripts/pipelines/run_ad_video_ingest.py` | §2 |
