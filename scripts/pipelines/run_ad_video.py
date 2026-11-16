@@ -3,7 +3,8 @@
 → 解码（PyAV 对照 B2 / Lance 动态库引擎 E）→ 张量。
 
 依次跑入湖（run_ad_video_ingest.py）和每种请求形状的取帧（run_ad_video_gop_dataloader.py），再写本 pipeline 的结果。
-入湖只需一次：已有冻结产物时用 --reuse-ingest 跳过，取帧仍会复核冻结输入，不符直接失败。两段耗时分开报告，不相加。
+入湖只需一次：已有冻结产物时用 --reuse-ingest 跳过，取帧仍会复核冻结输入，不符直接失败。各段分别计时、分别报告，不相加；
+当前分析范围只看视频处理（取帧），构建与入湖照常计时、单独报告。
 
 本脚本用开源 Lance 环境的 python 启动，跑入湖和 PyAV 路线；E 用 --media-python 指定的 fork 环境跑，
 media-reference 表和构建记录在计时外生成，也可用 --reuse-media 复用。
@@ -234,7 +235,7 @@ def main() -> int:
     media = {"media_dir": str(media_dir), "media_uri": str(media_dir / MEDIA_TABLE),
              "build_record": str(media_dir / MEDIA_RECORD)} if media_dir else None
     chain = build_chain_result(ingest_result, results, required_shapes=shapes, required_paths=paths, media=media)
-    chain["build"] = build   # 构建段单独计时，不与入湖、取帧相加；None = 本次未跑构建段（用已冻结 bag）
+    chain["build"] = build   # 构建段单独计时、单独报告，不与入湖、取帧相加；None = 本次未跑构建段（用已冻结 bag）
     Path(args.result_json).parent.mkdir(parents=True, exist_ok=True)
     Path(args.result_json).write_text(json.dumps({PIPELINE_ID: chain}, ensure_ascii=False, indent=2), encoding="utf-8")
     print(json.dumps({k: chain[k] for k in ("status", "formal", "formal_blockers", "scope", "gates")},

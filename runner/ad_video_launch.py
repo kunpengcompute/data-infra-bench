@@ -191,7 +191,14 @@ def main(argv=None):
         result["status"] = "ok"
     except Exception as exc:
         result["failure_reasons"].append(f"{type(exc).__name__}: {exc}")
-    result["wall_s"] = time.perf_counter() - started
+    # 整次运行墙钟包含元数据、构建、入湖与视频处理，不是任何一段的耗时；各段耗时见 timing
+    result["run_wall_s"] = time.perf_counter() - started
+    workflow_timing = (result.get("workflow") or {}).get("timing") or {}
+    result["timing"] = {"analysis_scope": "video_processing",
+                        "video_processing": workflow_timing.get("video_processing"),
+                        "other_stages": {**(workflow_timing.get("other_stages") or {}),
+                                                    "metadata_s": next((s["wall_s"] for s in result["steps"]
+                                                                        if s.get("stage") == "metadata"), None)}}
     result_path = out / "result.json"
     result_path.write_text(json.dumps({PIPELINE_ID: result}, ensure_ascii=False, indent=2))
     print(json.dumps({"status": result["status"], "formal": False, "result_json": str(result_path),

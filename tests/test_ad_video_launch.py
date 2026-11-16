@@ -41,7 +41,11 @@ def test_task_dry_run_merges_resources_without_starting_or_writing(tmp_path, cap
     assert not (tmp_path / "out").exists()
 
 
-@pytest.mark.parametrize("failure", [None, "build", "ingest", "engine", "b1c", "rollup", "missing_result"])
+WINDOWS = [{"round": 0, "window": 0, "n_batches": 1, "wall_s": 0.4}, {"round": 0, "window": 1, "n_batches": 1, "wall_s": 0.2},
+           {"round": 1, "window": 0, "n_batches": 1, "wall_s": 0.3}, {"round": 1, "window": 1, "n_batches": 1, "wall_s": 0.1}]
+
+
+@pytest.mark.parametrize("failure", [None, "build", "ingest", "engine", "b1c", "rollup", "missing_result", "no_windows"])
 def test_single_parent_calls_construction_ingest_and_both_routes_and_propagates_failures(tmp_path, monkeypatch, failure):
     from scripts.pipelines import run_ad_video_sampling_candidate as S
 
@@ -66,10 +70,12 @@ def test_single_parent_calls_construction_ingest_and_both_routes_and_propagates_
             ok = failure != "ingest"
         elif arguments[0].endswith("run_ad_video_gop_dataloader.py"):
             body = {"pipeline_ad_video_gop_dataloader": {"status": "ok", "formal": True,
-                    "request_rollup_sha256": "same", "gates": {"gates": {}, "details": {}}}}
+                    "request_rollup_sha256": "same", "gates": {"gates": {}, "details": {}},
+                    "path_metrics": {"e": {"windows": [] if failure == "no_windows" else WINDOWS}}}}
             ok = failure != "engine"
         else:
-            body = {"status": "ok", "requests": {"request_rollup_sha256": "different" if failure == "rollup" else "same"}}
+            body = {"status": "ok", "requests": {"request_rollup_sha256": "different" if failure == "rollup" else "same"},
+                    "build": {"build_s": 0.5}, "timing": {"windows": WINDOWS}}
             ok = failure != "b1c"
         path.write_text(json.dumps(body))
         return ok
@@ -108,6 +114,19 @@ def test_single_parent_calls_construction_ingest_and_both_routes_and_propagates_
         assert result["workflow"]["main_routes"] == ["e", "b1c"]
         assert result["workflow"]["same_requests_all_routes"]
         assert result["formal_blockers"] == ["sampling_contract_unapproved", "b1_container_contract_unapproved"]
+        # 各段分别计时；当前分析范围只看视频处理，构建、入湖等单独报告
+        timing = result["timing"]
+        assert timing["analysis_scope"] == "video_processing" and "wall_s" not in result
+        assert set(timing["video_processing"]) == {"e", "b1c"}
+        for route in ("e", "b1c"):
+            vp = timing["video_processing"][route]
+            assert vp["rounds_wall_s"] == [0.6, 0.4] and vp["batches"] == 4
+            assert vp["batch_wall_s_p50"] == 0.2 and vp["batch_wall_s_p90"] == 0.4      # 两路同一最近秩定义
+        prep = timing["other_stages"]
+        assert {"build_s", "ingest_wall_s", "request_generation_s", "media_prep_s", "b1c_container_build_s",
+                "metadata_s"} <= set(prep)
+        assert prep["build_s"] == 0.01 and prep["b1c_container_build_s"] == 0.5
+        assert result["run_wall_s"] >= 0
         for name, arguments, _ in calls[1:]:
             assert "--use-ray" in arguments
             assert arguments[arguments.index("--ray-num-cpus") + 1] == "2"

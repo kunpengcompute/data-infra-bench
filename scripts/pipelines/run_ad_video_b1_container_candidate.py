@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """B1 容器适配候选（实验，默认关闭，路线名 b1c）入口：同一份冻结入湖 + 同一份冻结请求，原样调用维护者冻结的
-read_frames_batch_b1。构建 B1 Lance 数据时对 stream.bin 只封装、不重编码成 CFR MP4（单独计时并记录存储），
+read_frames_batch_b1。构建 B1 Lance 数据时对 stream.bin 只封装、不重编码成 CFR MP4（单独计时，不计入取帧窗口，并记录存储），
 取帧窗口用与其他路线相同的公共缩放与 worker 内张量组装；停表后与独立 oracle、其他路线结果表逐目标对拍。
 
 这不是用户正式 B1 原始码流路线（容器 PTS 为名义帧率时间，见 runner/ad_video_b1_container.py），结果恒为 formal=false。

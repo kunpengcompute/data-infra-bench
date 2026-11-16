@@ -59,7 +59,7 @@ def _check_cfr(mp4: Path, n_frames: int, fps: int) -> dict[str, Any]:
 
 def build_b1c_media(streams_uri: str | Path, stream_root: str | Path, out_dir: str | Path,
                     stream_ids: Iterable[str], fps: int, ffmpeg: str = "ffmpeg") -> dict[str, Any]:
-    """构建段（单独计时）：被请求的每条流 stream.bin → ffmpeg -c copy CFR MP4 → 校验 CFR → Lance blob 表。"""
+    """容器准备（单独计时，不计入取帧窗口）：被请求的每条流 stream.bin → ffmpeg -c copy CFR MP4 → 校验 CFR → Lance blob 表。"""
     import lance
     import pyarrow as pa
 
@@ -279,7 +279,7 @@ def run_b1c_candidate(frames_uri: str | Path, streams_uri: str | Path, out_dir: 
                       ingest_result: Mapping[str, Any], requests: list[dict[str, Any]], official_path: str | Path,
                       exec_config, fps: int, rounds: int = 1, stream_root: str | Path | None = None,
                       compare_results: Mapping[str, str | Path] | None = None, ffmpeg: str = "ffmpeg") -> dict[str, Any]:
-    """B1 候选：构建（单独计时）→ 取帧窗口（计时，与其他路线同一窗口规则与张量合同）→ 停表后 oracle / 对拍。"""
+    """B1 候选：容器准备（单独计时）→ 取帧窗口（计时，与其他路线同一窗口规则与张量合同）→ 停表后 oracle / 对拍。"""
     from runner.ad_video_common import default_stream_root, parse_tensor_size
     from runner.ad_video_gop_dataloader import (FAIL_CODES, _normalise_ingest_result, _result_rows,
                                                 _run_worker_tensor_window, _windows, _write_lance, normalise_requests,
@@ -336,8 +336,8 @@ def run_b1c_candidate(frames_uri: str | Path, streams_uri: str | Path, out_dir: 
             codes[str(r["failure_code"])] += 1
     unknown = sorted(c for c in codes if c not in set(FAIL_CODES) | {FAIL_WRONG_FRAME})
     _write_lance([{k: v for k, v in r.items() if k != "psnr_db"} for r in first_rows], out / "ad_video_target_results.lance")
-    walls = sorted(t["wall_s"] / t["n_batches"] for t in timing if t["n_batches"])
-    from runner.ad_video_common import resize_identity
+    from runner.ad_video_common import resize_identity, video_processing_metrics
+    vp = video_processing_metrics(timing) or {}
     rounds_check = round_consistency(rounds_rows)
     compare = compare_with_routes(first_rows, compare_results or {})
     reasons = failure_reasons(oracle_violations=cmp["violations"], oracle_problems=oracle.problems,
@@ -360,10 +360,11 @@ def run_b1c_candidate(frames_uri: str | Path, streams_uri: str | Path, out_dir: 
         "compare_routes": compare,
         "build": build, "time_mapping": mapping, "tensor": {**tensor, "resize_identity": resize_identity()},
         "exec_config": {**cfg.__dict__}, "freeze": {k: v for k, v in freeze.items() if k.endswith("sha256")},
-        "timing": {"batch_wall_s_p50": walls[len(walls) // 2] if walls else None, "windows": timing,
+        "timing": {"batch_wall_s_p50": vp.get("batch_wall_s_p50"), "batch_wall_s_p90": vp.get("batch_wall_s_p90"),
+                   "windows": timing,
                    "boundary": "与其他路线 worker 模式相同（TIMING_BOUNDARY_WORKER）：一个窗口 = Daft 查询物化（F 解析 + B1 解码 + "
                                "worker 内公共缩放与组装，daft_query_incl_worker_postprocess_s）+ driver 取 Arrow 视图"
-                               "（driver_arrow_view_s）；构建段（封装 + CFR 校验 + 写表）单独计时，不计入窗口"},
+                               "（driver_arrow_view_s）；容器准备（封装 + CFR 校验 + 写表）单独计时，不计入窗口"},
         "official_sha256": OFFICIAL_SHA256, "fps": fps}
     (out / "b1c_result.json").write_text(json.dumps(report, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
     return report

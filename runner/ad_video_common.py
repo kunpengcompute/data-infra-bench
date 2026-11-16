@@ -22,6 +22,38 @@ MSGDEF_ROS1 = "time timestamp\nstring frame_id\nuint8[] data\nstring format\n"
 VIDEO_FORMAT = "h265"
 
 
+# ---------------------------------------------------------------- 视频处理计时口径
+# 各段都计时、分别报告，不相加。当前分析范围只看视频处理：从冻结请求交给 Daft 到本窗口 CPU 张量物化
+# （见 ad_video_gop_dataloader.TIMING_BOUNDARY_WORKER）。构建（原图 → H.265 / rosbag）、入湖（bag → Lance）、
+# 请求生成、媒体表 / 容器准备照常计时，单独报告，不属于当前分析范围。
+ANALYSIS_SCOPE = "video_processing"
+OTHER_TIMED_STAGES = ("build_s", "ingest_wall_s", "request_generation_s", "media_prep_s", "b1c_container_build_s")
+
+
+def nearest_rank(values: list[float], q: float) -> float | None:
+    """最近秩分位数（与 ad_video_gop_dataloader._pct 相同）；各路线必须用同一定义。"""
+    import math
+
+    if not values:
+        return None
+    s = sorted(values)
+    return s[min(len(s) - 1, max(0, math.ceil(q * len(s)) - 1))]
+
+
+def video_processing_metrics(windows: list[dict[str, Any]] | None) -> dict[str, Any] | None:
+    """由计时轮的窗口记录统一算视频处理指标；各路线同一算法，不用各子结果自带的分位数。"""
+    if not windows:
+        return None
+    rounds = sorted({int(w["round"]) for w in windows})
+    walls = [float(w["wall_s"]) for w in windows]
+    per_batch = [float(w["wall_s"]) / w["n_batches"] for w in windows if w.get("n_batches")]
+    return {"timed_rounds": len(rounds), "windows": len(windows),
+            "batches": sum(int(w.get("n_batches") or 0) for w in windows),
+            "rounds_wall_s": [round(sum(float(w["wall_s"]) for w in windows if int(w["round"]) == r), 6) for r in rounds],
+            "window_wall_s_p50": nearest_rank(walls, 0.5), "window_wall_s_p90": nearest_rank(walls, 0.9),
+            "batch_wall_s_p50": nearest_rank(per_batch, 0.5), "batch_wall_s_p90": nearest_rank(per_batch, 0.9)}
+
+
 def topic_for(channel: str) -> str:
     return f"/{channel}/h265"
 

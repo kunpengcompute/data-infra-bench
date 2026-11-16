@@ -120,9 +120,11 @@ def test_orchestration_feeds_same_frozen_requests_to_engine_and_b1c(tmp_path, mo
             res = Path(argv[argv.index("--result-json") + 1])
             if argv[0].endswith("run_ad_video_gop_dataloader.py"):
                 res.write_text(json.dumps({"pipeline_ad_video_gop_dataloader": {
-                    "status": "ok", "formal": True, "request_rollup_sha256": "R", "gates": {"gates": {}, "details": {}}}}))
+                    "status": "ok", "formal": True, "request_rollup_sha256": "R", "gates": {"gates": {}, "details": {}},
+                    "path_metrics": {"e": {"windows": [{"round": 0, "n_batches": 1, "wall_s": 0.1}]}}}}))
             else:
-                res.write_text(json.dumps({"status": "ok", "requests": {"request_rollup_sha256": "R"}}))
+                res.write_text(json.dumps({"status": "ok", "requests": {"request_rollup_sha256": "R"},
+                                           "timing": {"windows": [{"round": 0, "n_batches": 1, "wall_s": 0.2}]}}))
         return True
     media = tmp_path / "media_ref"
     media.mkdir()
@@ -150,3 +152,20 @@ def test_orchestration_feeds_same_frozen_requests_to_engine_and_b1c(tmp_path, mo
     monkeypatch.setattr("runner.ad_video_sampling.freeze_sampling", lambda *a, **k: {**plan, "produced": 1, "shortfall": 1})
     assert cli.main() == 1
     assert any("sampling_shortfall" in x for x in json.loads(res.read_text())[S.CANDIDATE_ID]["failure_reasons"])
+
+
+def test_video_processing_metrics_use_one_percentile_definition_for_all_routes():
+    from runner.ad_video_common import nearest_rank, video_processing_metrics
+    from runner.ad_video_gop_dataloader import _pct
+
+    vals = [0.4, 0.1, 0.3, 0.2]
+    for q in (0.5, 0.9):
+        assert nearest_rank(vals, q) == _pct(vals, q)
+    assert nearest_rank(vals, 0.5) == 0.2            # 偶数个时取下中位，旧 B1 写法 s[n // 2] 会得 0.3
+    windows = [{"round": 0, "n_batches": 2, "wall_s": 0.4}, {"round": 0, "n_batches": 0, "wall_s": 0.1},
+               {"round": 1, "n_batches": 1, "wall_s": 0.3}]
+    m = video_processing_metrics(windows)
+    assert m["timed_rounds"] == 2 and m["windows"] == 3 and m["batches"] == 3
+    assert m["rounds_wall_s"] == [0.5, 0.3]
+    assert m["batch_wall_s_p50"] == 0.2 and m["batch_wall_s_p90"] == 0.3     # 0 batch 的窗口不进每 batch 统计
+    assert video_processing_metrics([]) is None and video_processing_metrics(None) is None

@@ -26,9 +26,10 @@ B_ROUTE_LANCE_VERSION = "8.0.1"   # 对照组固定开源 PyPI 版本，见 depl
 # 正式资格门：只决定 formal，不决定执行是否成功（status）。本地执行器跑通是成功的调试运行，但不是正式结果。
 FORMAL_ELIGIBILITY_GATES = ("ray_runner",)
 ROUTE_GATES = ("routes_same_requests", "routes_same_exec", "b_routes_open_source_lance", "e_route_current_engine")
-TIMING = {"ingest": "每个录制包一次，见 steps 里入湖结果的分阶段指标",
-          "dataloader": "从冻结请求交给 Daft 到张量物化，见各形状结果的 path_metrics",
-          "rule": "入湖与取帧不相加；路线对比只在同一形状、同机、同线程档内"}
+TIMING = {"analysis_scope": "video_processing",
+          "video_processing": "从冻结请求交给 Daft 到张量物化，见各形状结果的 path_metrics",
+          "other_stages": "构建与入湖照常计时、单独报告（见 build 与 steps 里入湖结果的分阶段指标），不属于当前分析范围",
+          "rule": "各段分别报告，不相加；路线对比只在同一形状、同机、同线程档内"}
 
 
 def _dataloader_run(value: Mapping[str, Any]) -> dict[str, Any]:
