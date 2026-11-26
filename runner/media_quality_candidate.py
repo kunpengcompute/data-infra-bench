@@ -11,7 +11,8 @@ def observe_audio(path: str, *, min_snr: float = -100.0) -> dict:
 
     command = [_find_ffmpeg(), "-nostdin", "-v", "error", "-i", _resolve_media_input(path),
                "-af", "astats=metadata=1:reset=1", "-f", "null", "-"]
-    subprocess.run(command, check=True, capture_output=True, text=True)
+    from ops._ffmpeg_utils import limit_threads
+    subprocess.run(limit_threads(command), check=True, capture_output=True, text=True)
     return {"proxy_pass": float(min_snr) <= 100.0, "implementation": "astats_decode_proxy_not_nmf_snr"}
 
 

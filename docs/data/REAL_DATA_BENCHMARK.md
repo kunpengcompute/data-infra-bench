@@ -1,6 +1,6 @@
 # 构建输入 fixture
 
-本文给出各 pipeline 输入 fixture 的构建命令。数据集来源与许可见 [DATASET_SOURCING.md](DATASET_SOURCING.md)。
+七条启用业务的输入按 [PRIMARY7_DATASETS.md](PRIMARY7_DATASETS.md) 准备；本文给出回归夹具的构建命令。数据集来源与许可见 [DATASET_SOURCING.md](DATASET_SOURCING.md)。
 
 ## 1. 约定
 

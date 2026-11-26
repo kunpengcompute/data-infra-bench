@@ -10,11 +10,11 @@
 
 | 典配 | 模态 | 责任人 | 用例 | 配置 | 指标 | 原生测试数据（Arm 基线） | x86 测试数据 | 最终测试数据 | 优化特性 |
 |---|---|---|---|---|---|---|---|---|---|
-| cross_arch | 文本 | 运行者指定 | BM-TXT-02：文本近重复清洗入湖 | FineWeb；Daft UDF／官方适配＋原生 MinHash；64 维、8 band；独立 DJ 对照 | 耗时、输入／输出／失败量；按 ID 合同记录差异 | 待运行 | 待运行 | 待运行 | 逐版本登记 |
-| cross_arch | 图像 | 运行者指定 | BM-IMG-01：图像策管 | LAION；Daft＋Ray；三个模型步骤仍为约定占位 | CPU 范围耗时、图像质量与去重量 | 待运行 | 待运行 | 待运行 | 不冒充真实模型推理 |
+| cross_arch | 文本 | 运行者指定 | BM-TXT-02：文本近重复清洗入湖 | FineWeb-Edu；Daft UDF／官方适配＋原生 MinHash；64 维、8 band；独立 DJ 对照 | 耗时、输入／输出／失败量；按 ID 合同记录差异 | 待运行 | 待运行 | 待运行 | 逐版本登记 |
+| cross_arch | 图像 | 运行者指定 | BM-IMG-01：图像策管 | WebVision 2.0；Daft＋Ray；三个模型步骤仍为约定占位 | CPU 范围耗时、图像质量与去重量 | 待运行 | 待运行 | 待运行 | 不冒充真实模型推理 |
 | cross_arch | 音频 | 运行者指定 | BM-AUD-01：ASR 音频准备 | Common Voice 22.0；FFmpeg 准备与物理切片，不含 ASR 推理 | 对象准备／切片耗时、片段及失败量 | 待运行 | 待运行 | 待运行 | 逐版本登记 |
 | cross_arch | 视频 | 运行者指定 | BM-VID-01：长视频场景切分 | Open-Sora-Plan；预处理、场景切分、细切及代表帧 | 分阶段耗时、片段／帧／失败量 | 待运行 | 待运行 | 待运行 | 逐版本登记 |
-| cross_arch | PDF | 运行者指定 | BM-PDF-01：PDF 解析向量化 | FinePDFs 原始 PDF；解析／OCR／表格／切块／MiniLM-384→六表 | 端到端与阶段耗时、页／块／向量／失败量 | 待运行 | 待运行 | 待运行 | 逐版本登记 |
+| cross_arch | PDF | 运行者指定 | BM-PDF-01：PDF 解析向量化 | pdfa-eng-wds 原始 PDF；解析／OCR／表格／切块／MiniLM-384→六表 | 端到端与阶段耗时、页／块／向量／失败量 | 待运行 | 待运行 | 待运行 | 逐版本登记 |
 | cross_arch | AD 视频 | 运行者指定 | BM-AD-05：视频处理（含 rosbag 入湖） | nuScenes 原图＋元数据→H.265／rosbag→入湖→B1／媒体引擎→公共缩放→Ray CPU 张量 | 构建、入湖、视频处理分别计时、分别报告；当前分析只看视频处理（两路各自从冻结请求到 CPU 张量）；逐目标核对 | 待运行 | 待运行 | 待运行 | 引擎实现及 B1 外部接口另行提供 |
 | R1／R2／R3 | 向量 | 运行者指定 | BM-VEC-01：Lance 向量检索 | Cohere v3，2 亿×1024 维；V0 或 V0／OPT，不强制 PCA／SVE | 构建耗时、召回、固定／动态时延、QPS、内存与缓存隔离 | 待运行 | 待运行 | 待运行 | 待测 Lance 身份独立登记 |
 
@@ -24,10 +24,10 @@
 
 | 项 | Arm 主机 | x86 主机 | 配置边界 |
 |---|---|---|---|
-| cross_arch | 80 个独立物理核 | 相同预算 | 选择物理核并分布到 NUMA 节点，不等于使用整机全部核 |
-| 内存 | 总预算 640 GiB | 相同预算 | object store 289 GiB，worker 预算 351 GiB；不是单个 worker 的硬内存限制 |
+| cross_arch | 168 个独立物理核（每 NUMA 节点 42 个） | 相同预算 | 选择物理核并分布到 NUMA 节点，不等于使用整机全部核 |
+| 内存 | 总预算 1344 GiB | 相同预算 | object store 600 GiB，worker 预算 744 GiB；不是单个 worker 的硬内存限制 |
 | 通用软件 | Python 3.11；基线环境见部署锁文件 | 相同依赖 | 可替换的媒体引擎与 Lance 优化版本使用独立环境 |
-| 向量专用档 | R1：12 核／6 GiB；R2：80 核／640 GiB；R3：12 核／96 GiB | 相同档位 | 6 GiB 验收只能使用 R1，开发模式不作正式结论 |
+| 向量专用档 | 建索引 B：16 核／32 GiB；检索 R1：12 核／6 GiB（R2：168 核／1344 GiB、R3：12 核／96 GiB 只作对照，v1 不测量） | 相同档位 | 6 GiB 验收只能使用 R1，冒烟模式不作正式结论 |
 
 ## 2 资源与并发
 
@@ -51,27 +51,27 @@
 
 | 用例编号 | 业务名 | Task | 统一启动选择 | 实际入口 | 对比边界 |
 |---|---|---|---|---|---|
-| BM-TXT-02 | 文本近重复清洗入湖 | tasks/pipeline_text_fineweb_minhash_lsh.json | text | scripts/pipelines/run_pipeline.sh／runner.run_perf_suite | DJ 单独执行；两种 MinHash 哈希族不同 |
-| BM-IMG-01 | 图像策管 | tasks/pipeline_image_full_min.json | image | scripts/pipelines/run_pipeline.sh／runner.run_perf_suite | 主要比较同一 Daft 基线优化前后，无完整 DJ 对照 |
-| BM-AUD-01 | ASR 音频准备 | tasks/audio_asr_prep_canonical.json | audio | scripts/pipelines/run_two_layer_audio.py | 不把共享准备阶段冒充两个独立引擎全链 |
-| BM-VID-01 | 长视频场景切分 | tasks/video_scene_split_etl.json | video | scripts/pipelines/run_two_layer_video_segments.py | Daft／FFmpeg／PyAV，无完整 DJ 对照 |
-| BM-PDF-01 | PDF 文档解析向量化 | tasks/pipeline_pdf_full_min.json | pdf | scripts/pipelines/run_two_layer_pdf.py | 六表深度链，无完整 DJ 对照 |
+| BM-TXT-02 | 文本近重复清洗入湖 | tasks/pipeline_text_fineweb_minhash_lsh_v1.json | text | scripts/pipelines/run_pipeline.sh／runner.run_perf_suite | DJ 单独执行；两种 MinHash 哈希族不同 |
+| BM-IMG-01 | 图像策管 | tasks/pipeline_image_full_min_v2.json | image | scripts/pipelines/run_pipeline.sh／runner.run_perf_suite | 主要比较同一 Daft 基线优化前后，无完整 DJ 对照 |
+| BM-AUD-01 | ASR 音频准备 | tasks/audio_asr_prep_canonical_v1.json | audio | scripts/pipelines/run_two_layer_audio.py | 不把共享准备阶段冒充两个独立引擎全链 |
+| BM-VID-01 | 长视频场景切分 | tasks/video_scene_split_etl_v1.json | video | scripts/pipelines/run_two_layer_video_segments.py | Daft／FFmpeg／PyAV，无完整 DJ 对照 |
+| BM-PDF-01 | PDF 文档解析向量化 | tasks/pipeline_pdf_full_min_v1.json | pdf | scripts/pipelines/run_two_layer_pdf.py | 六表深度链，无完整 DJ 对照 |
 | BM-AD-05 | 视频处理（构建＋入湖＋处理） | tasks/pipeline_ad_video.json | ads | scripts/pipelines/run_ad_video.py --task tasks/pipeline_ad_video.json | 一个父级业务；媒体引擎实现与 B1 接口是外部依赖 |
-| BM-VEC-01 | Lance 向量检索 | tasks/pipeline_lance_vector_search.json | vector | scripts/pipelines/run_lance_vector_bench.py | V0 基线，可显式提供 OPT；历史 V1／V2 不作为必选 |
+| BM-VEC-01 | Lance 向量检索 | tasks/pipeline_lance_vector_search_v1.json | vector | scripts/pipelines/run_lance_vector_bench.py | V0 基线，可显式提供 OPT；历史 V1／V2 不作为必选 |
 
 ### 3.2 数据集与正式规模
 
-目标数据与实际夹具必须分开登记。下载数据、模型与运行环境不包含在源码中。
+目标数据与实际夹具必须分开登记。下载数据、模型与运行环境不包含在源码中。前五条的输入由 `scripts/data/primary7_datasets.py build <模态>` 按 [primary7_datasets.json](../../configs/pipelines/primary7_datasets.json) 生成；AD 视频与向量检索由各自入口准备输入。
 
-| 用例编号 | 目标数据集 | 当前输入／功能范围 | 未验证范围 |
+| 用例编号 | 目标数据集与正式规模 | 当前输入／功能范围 | 未验证范围 |
 |---|---|---|---|
-| BM-TXT-02 | FineWeb | text_neardup_s0：800 行真实 C4 文档与冻结变体 | FineWeb 正式子集、规模与性能 |
-| BM-IMG-01 | LAION | 小图像清单；Binary／路径和质量指标功能 | 全量图像策管；占位模型不算真实推理 |
-| BM-AUD-01 | fsicoli/common_voice_22_0，全部语种／子集 | 旧 canonical 任务仍为 LibriSpeech；另有 tiny WAV 测试 | Common Voice 接入与真实 NMF SNR；astats 只是代理 |
-| BM-VID-01 | Open-Sora-Plan | 旧输入是 MSR-VTT 短片，源时间轴候选另有小视频测试 | 真实长视频输入与规模，不能从短片外推 |
-| BM-PDF-01 | FinePDFs 原始 PDF | 登记 PDF 和文本层小样本；真实 MiniLM 需下载 | 原始 PDF 交付、代表性 OCR、大文档内存 |
-| BM-AD-05 | nuScenes 原始图片及元数据 | rosbag／请求／解码／张量接口及小样本测试 | 外部媒体引擎和 B1、输入及采样合同、目标规模；不是无扩展依赖即可运行 |
-| BM-VEC-01 | CohereLabs/wikipedia-2023-11-embed-multilingual-v3；2 亿×1024 维 | 小数据构建和查询框架 | 正式语言／分区数须经 Pilot 冻结；全规模与跨架构性能 |
+| BM-TXT-02 | FineWeb-Edu（HuggingFaceFW/fineweb-edu）：`sample/100BT` 按路径排序前 1000 万行（约前 14 个分片） | 真实上游样本建表；冻结夹具 text_neardup_s0 保留回归 | 全语料等价、正式规模性能 |
+| BM-IMG-01 | WebVision 2.0：`webvision_train_00`～`15`，800 万张 | 真实图像包建表；Binary／路径和质量指标功能 | 占位模型不算真实推理；正式规模性能 |
+| BM-AUD-01 | Common Voice 22.0（fsicoli/common_voice_22_0）：137 个语种 dev 第 0 分片，每语种前 800 条（至多 10.96 万条） | 真实分片建表；FFmpeg 准备与物理切片 | 真实 NMF SNR；astats 只是代理；正式规模性能 |
+| BM-VID-01 | Open-Sora-Plan v1.1.0 `pixabay_v2_tar`：`folder_01`～`03` 按样本 ID 前 2400 条 | 真实长视频建表；预处理、场景切分、细切及代表帧 | 正式规模性能 |
+| BM-PDF-01 | pdfa-eng-wds（pixparse/pdfa-eng-wds）：分片 `0000`～`0038`，4.68 万份 | 真实分片建表；真实 MiniLM 需下载 | 代表性 OCR、大文档内存、正式规模性能 |
+| BM-AD-05 | nuScenes 原始图片及元数据：s100，15000 个采样点 | rosbag／请求／解码／张量接口及小样本测试 | 外部媒体引擎和 B1、采样合同、目标规模；不是无扩展依赖即可运行 |
+| BM-VEC-01 | CohereLabs/wikipedia-2023-11-embed-multilingual-v3：2 亿×1024 维；先以 1000 万条 Pilot 冻结分区数 | 小数据构建和查询框架；可读上游 parquet 或首尾相接的 fbin（另配 `_id` 附带文件） | 全规模与跨架构性能 |
 
 ### 3.3 判定
 
@@ -105,7 +105,7 @@ python scripts/pipelines/run_primary_pipeline.py vector --work-dir "$VECTOR_WORK
   --opt-build opt.json --out-dir output/vector-opt
 ```
 
-默认 cross_arch 需要满足典配；开发冒烟显式选择 `--profile smoke --ray-num-cpus 4`。所有输出目录必须新建，不能覆盖旧结果。向量专用 CLI 的 `--baseline-only` 与 `--opt-build` 互斥；不带这两个开关仍保留历史矩阵。
+默认 cross_arch 需要满足典配；冒烟运行显式选择 `--profile smoke --ray-num-cpus 4`。所有输出目录必须新建，不能覆盖旧结果。向量专用 CLI 的 `--baseline-only` 与 `--opt-build` 互斥；不带这两个开关仍保留历史矩阵。
 
 细节见[安装手册](INSTALL_DEPLOY.md)、[执行方式](NATIVE_EXECUTION.md)、[扩展链](EXTENDED_PIPELINES.md)和[候选命令](CORE_CANDIDATES.md)。
 

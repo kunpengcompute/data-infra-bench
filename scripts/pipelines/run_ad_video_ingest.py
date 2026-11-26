@@ -26,8 +26,9 @@ if str(_REPO_ROOT) not in sys.path:
 
 _THREAD_ENV = ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS",
                "NUMEXPR_NUM_THREADS", "VECLIB_MAXIMUM_THREADS")
-for _k in _THREAD_ENV:
-    os.environ.setdefault(_k, "1")
+if os.environ.get("VOLC_THREAD_POLICY") != "library_default":   # out-of-box launches keep library defaults
+    for _k in _THREAD_ENV:
+        os.environ.setdefault(_k, "1")
 
 
 def _resolve_tables_dir(arg: str | None) -> Path:

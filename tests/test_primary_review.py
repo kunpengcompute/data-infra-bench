@@ -27,7 +27,11 @@ def test_inventory_rejects_duplicate_missing_and_unsafe_paths():
 
 def test_target_and_current_data_remain_separate():
     rows = {r["id"]: r for r in inventory()["pipelines"]}
-    assert "librispeech" in rows["audio"]["current_fixture"]
+    # Inputs come from the fixed contract; previous fixtures stay registered; targets are not marked connected.
+    assert "fixtures/primary7/common_voice_22_0_audio.lance" in rows["audio"]["current_fixture"]
+    assert any("librispeech" in p for p in rows["audio"]["previous_tasks"])
+    assert all(r.get("input_contract") == "configs/pipelines/primary7_datasets.json"
+               for k, r in rows.items() if k in ("text", "image", "audio", "video", "pdf"))
     assert "common_voice_22_0" in rows["audio"]["target_dataset"]
     assert "raw" in rows["pdf"]["unverified"][0].lower()
     assert "200000000" in rows["vector"]["target_dataset"]

@@ -128,7 +128,8 @@ def ffmpeg_slice_segment(src: str, start_ms: int, end_ms: int, out_path: str) ->
         "-to", f"{end_ms / 1000.0:.3f}",
         out_path,
     ]
-    subprocess.run(cmd, check=True, capture_output=True)
+    from ops._ffmpeg_utils import limit_threads
+    subprocess.run(limit_threads(cmd), check=True, capture_output=True)
     if not os.path.exists(out_path) or os.path.getsize(out_path) <= 0:
         raise RuntimeError(f"ffmpeg 切片产物缺失/空: {out_path}")
     return {
@@ -183,12 +184,18 @@ def build_audio_plan(
     """
     if duration_fn is None:
         duration_fn = _ffprobe_duration_ms
+    objs = [obj for obj in survivors if obj.get("file_path")]
+    # Each probe is an ffprobe subprocess (waiting releases the GIL). Probing one by one in the driver
+    # left the allocated cores idle for minutes at 5k+ clips; probe concurrently, keep input order.
+    workers = max(1, min(len(objs), len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 1))
+    if workers > 1:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            durations = list(pool.map(lambda obj: duration_fn(str(obj["file_path"])), objs))
+    else:
+        durations = [duration_fn(str(obj["file_path"])) for obj in objs]
     plan: list[dict[str, Any]] = []
-    for obj in survivors:
-        src = obj.get("file_path")
-        if not src:
-            continue
-        dur_ms = duration_fn(str(src))
+    for obj, dur_ms in zip(objs, durations):
         plan.extend(plan_object_segments(obj, spec, duration_ms=dur_ms))
     return plan
 
@@ -418,6 +425,47 @@ def _default_fanout_partitions(n_segments: int, cpu: int | None = None) -> int:
     return max(1, min(by_batch, cpu))
 
 
+AUDIO_SEG_FAIL_FFMPEG = "ffmpeg_failed"              # ffmpeg 切片非零退出
+AUDIO_SEG_FAIL_INVALID = "empty_or_invalid_output"    # 产物缺失 / 空 / 探测不到时长（如短于一个 MP3 帧的尾片）
+AUDIO_SEG_FAIL_OP_ERROR = "op_error"
+
+
+def _classify_segment_failure(exc: BaseException) -> tuple[str, str]:
+    """(failure_code, detail) of one failed physical slice; ffprobe 失败说明产物无效，归 invalid。"""
+    if isinstance(exc, subprocess.CalledProcessError):
+        tool = os.path.basename(str((exc.cmd or [""])[0]))
+        stderr = exc.stderr.decode(errors="replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
+        code = AUDIO_SEG_FAIL_INVALID if tool.startswith("ffprobe") else AUDIO_SEG_FAIL_FFMPEG
+        return code, f"{tool} exit {exc.returncode}: {stderr.strip()[-500:]}"
+    if isinstance(exc, (RuntimeError, ValueError)) or "产物" in str(exc):
+        return AUDIO_SEG_FAIL_INVALID, f"{type(exc).__name__}: {str(exc)[:500]}"
+    return AUDIO_SEG_FAIL_OP_ERROR, f"{type(exc).__name__}: {str(exc)[:500]}"
+
+
+def _audio_segment_failure_schema():
+    import pyarrow as pa
+    return pa.schema([
+        ("parent_id", pa.large_string()), ("segment_index", pa.int64()), ("start_ms", pa.int64()),
+        ("end_ms", pa.int64()), ("spec_fingerprint", pa.large_string()), ("modality", pa.large_string()),
+        ("source_file_path", pa.large_string()), ("failure_code", pa.large_string()),
+        ("error_detail", pa.large_string()),
+    ])
+
+
+def _write_audio_segment_failures_lance(rows: list[dict[str, Any]], uri: str) -> None:
+    import lance
+    import pyarrow as pa
+    _clean_lance_for_overwrite(uri)
+    names = _audio_segment_failure_schema().names
+    lance.write_dataset(pa.Table.from_pylist([{k: r.get(k) for k in names} for r in rows],
+                                             schema=_audio_segment_failure_schema()), uri, mode="overwrite")
+
+
+def default_segment_failures_uri(segments_out: str) -> str:
+    """切片失败表与 segments 表同目录：<dir>/segment_failures.lance。"""
+    return os.path.join(os.path.dirname(os.path.abspath(segments_out)), "segment_failures.lance")
+
+
 def daft_audio_fanout(
     survivors: list[Mapping[str, Any]],
     spec: Mapping[str, Any],
@@ -427,6 +475,7 @@ def daft_audio_fanout(
     dry_run_plan: bool = False,
     fanout_partitions: int | None = None,
     use_ray: bool = False,
+    segment_failures_out: str | None = None,
 ) -> tuple[list[dict[str, Any]], float]:
     """Daft 侧 fan-out：确定性 plan → **Daft 执行物理切片**（daft.func 调 ffmpeg）→ 写 audio_segments Lance。
     返回 (seg_rows, fanout_stage_s, parallel_info)。
@@ -436,6 +485,10 @@ def daft_audio_fanout(
     故仅当调用方已 `set_runner_ray`（use_ray=True）才分区，跨进程并发跑 ffmpeg（子进程 wait
     释放 GIL → 真并行）；NativeRunner 单分区串行（诚实，不发无效 no-op 警告）。
     横向扩展路径=Daft+Ray（use_ray 由 CLI 显式传，不靠脆弱的运行时后端探测）。
+
+    切片层逐段隔离（与对象层 run_audio_object_chain 同口径）：单段切片失败（如按 1 秒切分剩下的、短于一个
+    MP3 帧的尾片编不出有效文件）不再穿透 Daft UDF 让整批失败，而是写入 segment_failures 表；切分计划不变，
+    成功段 + 失败段 == 计划段数（守恒，不等即报错）。
     """
     import daft
     from daft import DataType, col
@@ -455,8 +508,16 @@ def daft_audio_fanout(
         @daft.func(return_dtype=DataType.string())
         def _slice_udf(pj: str) -> str:
             p = json.loads(pj)
-            meta = ffmpeg_slice_segment(
-                str(p["source_file_path"]), int(p["start_ms"]), int(p["end_ms"]), str(p["segment_path"]))
+            try:
+                meta = ffmpeg_slice_segment(
+                    str(p["source_file_path"]), int(p["start_ms"]), int(p["end_ms"]), str(p["segment_path"]))
+            except Exception as exc:  # 逐段隔离：失败段记失败表，不让一段拖垮整批
+                code, detail = _classify_segment_failure(exc)
+                try:
+                    os.remove(str(p["segment_path"]))
+                except OSError:
+                    pass
+                return json.dumps({**p, "_failure": {"failure_code": code, "error_detail": detail}})
             return json.dumps({**p, **meta})
 
         df = daft.from_pydict({"_plan": plan_json})
@@ -473,10 +534,26 @@ def daft_audio_fanout(
         seg_rows = [json.loads(r["_seg"]) for r in df.select("_seg").to_pylist()]
     else:
         seg_rows = []
+    failed = [{**{k: v for k, v in r.items() if k != "_failure"}, **r["_failure"]} for r in seg_rows if "_failure" in r]
+    seg_rows = [r for r in seg_rows if "_failure" not in r]
+    if not dry_run_plan and len(seg_rows) + len(failed) != len(plan):
+        raise RuntimeError(f"audio fan-out 守恒破坏: ok{len(seg_rows)}+fail{len(failed)} != plan{len(plan)}")
     _write_audio_segments_lance(seg_rows, segments_out)
+    failures_uri = segment_failures_out or default_segment_failures_uri(segments_out)
+    if not dry_run_plan:
+        _write_audio_segment_failures_lance(failed, failures_uri)
+    if failed:
+        print(f"[audio-fanout] {len(failed)}/{len(plan)} 段切片失败已隔离(不炸批) -> {failures_uri}")
     fanout_stage_s = time.perf_counter() - t0
     parallel_info = {"runner": "ray" if is_ray else "native",
-                     "fanout_partitions": nparts, "parallel": is_ray and nparts > 1}
+                     "fanout_partitions": nparts, "parallel": is_ray and nparts > 1,
+                     "segment_failures": {
+                         "n_planned": len(plan), "n_ok": len(seg_rows), "n_failed": len(failed),
+                         "uri": None if dry_run_plan else failures_uri,
+                         "breakdown": {c: sum(1 for f in failed if f["failure_code"] == c)
+                                       for c in sorted({f["failure_code"] for f in failed})},
+                         "samples": [{k: f.get(k) for k in ("parent_id", "segment_index", "start_ms", "end_ms",
+                                                            "failure_code", "error_detail")} for f in failed[:5]]}}
     return seg_rows, fanout_stage_s, parallel_info
 
 

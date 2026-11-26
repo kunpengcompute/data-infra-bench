@@ -557,9 +557,13 @@ def run_ad_video_ingest(tables_dir: str, bag_root: str, out_dir: str, *, tier: s
     from runner.ad_hardcase import _Meter, resolve_scene_tokens
     tdir = Path(tables_dir)
     tmanifest = json.loads((tdir / "_manifest.json").read_text(encoding="utf-8"))
-    tier_spec = load_video_tier(tiers_config, tier, tmanifest.get("version"))
-    scene_tokens = resolve_scene_tokens(tdir, tier_spec["names"])
     bag_dir = Path(bag_root) / tier
+    # 视频处理设置档由构建段写进 bag 清单（缺省 = rgb24 既有主线）；冻结 rollup、GOP 规则与下游输出格式都按它取
+    mpath = bag_dir / "bag_manifest.json"
+    profile = (json.loads(mpath.read_text(encoding="utf-8")).get("video_profile", "rgb24")
+               if mpath.is_file() else "rgb24")
+    tier_spec = load_video_tier(tiers_config, tier, tmanifest.get("version"), profile=profile)
+    scene_tokens = resolve_scene_tokens(tdir, tier_spec["names"])
     bags = verify_bags(bag_dir, tier_spec, verify_bags_mode)
     # clip_id / camera_id 直接拼成 stream_key 目录与文件名：在清空输出目录、写任何 stream.bin 之前拒绝不合规 ID
     for b in bags["manifest"]["bags"]:
@@ -605,7 +609,8 @@ def run_ad_video_ingest(tables_dir: str, bag_root: str, out_dir: str, *, tier: s
         "formal": formal,
         "exec_runner": "ray" if ctx.is_ray else "local",   # 实际 Daft 执行器（只记元数据，不改计算）
         "scope": {"frozen": bool(bags["frozen_rollup_sha256"]), "tier": tier,
-                  "scene_names_sha256": tier_spec["names_sha256"], "n_scenes": len(scene_tokens)},
+                  "scene_names_sha256": tier_spec["names_sha256"], "n_scenes": len(scene_tokens),
+                  **({"video_profile": profile} if profile != "rgb24" else {})},
         "fingerprints": {"input_fingerprint": hashlib.sha256(
                              f"{tmanifest.get('fingerprint')}|{tier_spec['names_sha256']}|{bags['rollup_sha256']}"
                              .encode()).hexdigest(),
@@ -626,7 +631,10 @@ def run_ad_video_ingest(tables_dir: str, bag_root: str, out_dir: str, *, tier: s
                           "streams_rollup_sha256": lance_table_rollup(uris["ad_video_streams"]),
                           "stream_rollup_sha256": stream_rollup,
                           # 生产机上的 stream_key 根，仅作记录；冻结判定不含任何机器路径
-                          "stream_root": str(ctx.out_dir.resolve())},
+                          "stream_root": str(ctx.out_dir.resolve()),
+                          # 取帧各路线、oracle 与张量组装的输出像素格式（rgb24 档不写，缺省即 rgb24）
+                          **({"output_pixel_format": tier_spec["output_pixel_format"]}
+                             if profile != "rgb24" else {})},
         "gates": gates,
         "lance_outputs": uris,
         "lance_output_versions": {t: lance.dataset(u).version for t, u in uris.items()},

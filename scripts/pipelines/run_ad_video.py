@@ -84,6 +84,8 @@ def _build_bags(args, out: Path, env: dict[str, str]) -> dict | None:
     argv = ["scripts/data/build_nusc_h265_rosbag.py", "--tables-dir", str(_resolve_tables_dir(args.tables_dir)),
             "--nusc-root", args.build_nusc_root, "--tier", args.tier, "--out", str(build_root),
             "--workers", str(args.build_workers)]
+    if getattr(args, "video_profile", "rgb24") != "rgb24":
+        argv += ["--video-profile", args.video_profile]
     if os.environ.get("VOLC_PRIMARY_EXECUTION"):
         primary = json.loads(os.environ["VOLC_PRIMARY_EXECUTION"])
         argv += ["--use-ray", "--ray-num-cpus", str(primary["ray_cpus"])]

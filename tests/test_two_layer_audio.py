@@ -176,3 +176,65 @@ class AudioObjectStageIsolationTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_build_audio_plan_concurrent_probe_keeps_input_order():
+    import random
+    import time as _time
+    from runner.two_layer_audio import build_audio_plan
+    objs = [{"object_id": f"o{i}", "file_path": f"/x/{i}.mp3", "sample_id": f"s{i}"} for i in range(64)]
+    spec = {"strategy": "fixed_interval_ms", "interval_ms": 1000}
+
+    def slow_duration(path):  # finish out of order on purpose
+        _time.sleep(random.random() * 0.01)
+        return 1000 + int(path.split("/")[-1].split(".")[0]) * 250
+
+    got = build_audio_plan(objs, spec, duration_fn=slow_duration)
+    want = build_audio_plan(objs, spec, duration_fn=lambda p: 1000 + int(p.split("/")[-1].split(".")[0]) * 250)
+    assert got == want
+    assert [p["parent_id"] for p in got] == sorted((p["parent_id"] for p in got), key=lambda x: int(x[1:]))
+
+
+def test_fanout_isolates_a_bad_slice_and_keeps_the_rest(tmp_path, monkeypatch):
+    """一段切片失败（如短于一个 MP3 帧的尾片）写入 segment_failures，其余段照常产出，计划不变、守恒。"""
+    import subprocess as sp
+    pytest = __import__("pytest")
+    lance = pytest.importorskip("lance")
+    import runner.two_layer_audio as tla
+
+    survivors = [{"object_id": "a", "file_path": str(tmp_path / "a.mp3")},
+                 {"object_id": "b", "file_path": str(tmp_path / "b.mp3")}]
+    durations = {survivors[0]["file_path"]: 2500, survivors[1]["file_path"]: 2000}
+    real_plan = tla.build_audio_plan
+    monkeypatch.setattr(tla, "build_audio_plan", lambda rows, spec: real_plan(rows, spec, duration_fn=durations.get))
+
+    def fake_slice(src, start_ms, end_ms, out_path):
+        if src.endswith("a.mp3") and start_ms == 2000:          # a 的 500 ms 尾片
+            raise sp.CalledProcessError(1, ["/env/bin/ffprobe", out_path], stderr=b"Invalid data found")
+        Path(out_path).parent.mkdir(parents=True, exist_ok=True)
+        Path(out_path).write_bytes(b"x")
+        return {"segment_path": out_path, "segment_bytes": 1, "segment_duration_ms": end_ms - start_ms,
+                "segment_sha256": "0" * 64}
+    monkeypatch.setattr(tla, "ffmpeg_slice_segment", fake_slice)
+    rows, _, info = tla.daft_audio_fanout(survivors, {"strategy": "fixed_interval_ms", "interval_ms": 1000},
+                                          str(tmp_path / "out/segments.lance"), str(tmp_path / "clips"))
+    failures = info["segment_failures"]
+    assert len(rows) == 4 and failures["n_failed"] == 1 and failures["n_planned"] == 5
+    assert failures["breakdown"] == {"empty_or_invalid_output": 1}
+    table = lance.dataset(str(tmp_path / "out/segment_failures.lance")).to_table().to_pylist()
+    assert [(r["parent_id"], r["segment_index"], r["start_ms"], r["end_ms"]) for r in table] == [("a", 2, 2000, 2500)]
+    assert lance.dataset(str(tmp_path / "out/segments.lance")).count_rows() == 4
+
+
+def test_ffmpeg_thread_limit_wraps_decode_filter_and_encode(monkeypatch):
+    from ops import _ffmpeg_utils as ff
+    cmd = ["ffmpeg", "-nostdin", "-i", "in.mp3", "-ss", "1.000", "out.mp3"]
+    monkeypatch.delenv(ff.THREADS_ENV, raising=False)
+    assert ff.limit_threads(cmd) == cmd
+    monkeypatch.setenv(ff.THREADS_ENV, "1")
+    assert ff.limit_threads(cmd) == ["ffmpeg", "-threads", "1", "-filter_threads", "1", "-nostdin", "-i", "in.mp3",
+                                     "-ss", "1.000", "-threads", "1", "out.mp3"]
+    monkeypatch.setenv(ff.THREADS_ENV, "0")
+    pytest = __import__("pytest")
+    with pytest.raises(ValueError):
+        ff.limit_threads(cmd)

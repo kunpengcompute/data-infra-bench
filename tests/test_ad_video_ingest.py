@@ -688,21 +688,20 @@ def test_media_engine_generation_requires_exact_baseline(tmp_path, monkeypatch):
         dl.media_engine_generation(tmp_path / "fork", "0" * 40)
 
 
-def test_media_build_stamp_rejects_engine_swapped_alone(tmp_path):
-    from runner.ad_video_gop_dataloader import MediaEnginePreflightError, verify_media_build_stamp
+def test_media_build_stamp_is_recorded_not_required(tmp_path):
+    from runner.ad_video_gop_dataloader import verify_media_build_stamp
     actual = {"fork_commit": "c" * 40, "python_extension_sha256": "e" * 64, "engine_sha256": "a" * 64}
     stamp = tmp_path / "media_fork_build.json"
     stamp.write_text(json.dumps({"source_rev": "c" * 40, "dirty": False, "python_extension_sha256": "e" * 64,
                                  "engine_sha256": "a" * 64}), encoding="utf-8")
-    assert verify_media_build_stamp({"build_stamp_path": str(stamp)}, actual)["source_rev"] == "c" * 40
-    with pytest.raises(MediaEnginePreflightError, match="build_stamp_path"):
-        verify_media_build_stamp({}, actual)
-    # 新引擎 .so 换进旧构建：引擎 sha 与构建戳不符
-    with pytest.raises(MediaEnginePreflightError, match="只替换 .so"):
-        verify_media_build_stamp({"build_stamp_path": str(stamp)}, {**actual, "engine_sha256": "b" * 64})
-    # 构建戳来自另一个提交
-    with pytest.raises(MediaEnginePreflightError, match="source_rev"):
-        verify_media_build_stamp({"build_stamp_path": str(stamp)}, {**actual, "fork_commit": "d" * 40})
+    ok = verify_media_build_stamp({"build_stamp_path": str(stamp)}, actual)
+    assert ok["source_rev"] == "c" * 40 and ok["_mismatch"] is None
+    assert verify_media_build_stamp({}, actual) is None                       # 没有构建戳：不拒绝
+    swapped = verify_media_build_stamp({"build_stamp_path": str(stamp)}, {**actual, "engine_sha256": "b" * 64})
+    assert set(swapped["_mismatch"]) == {"engine_sha256"}                      # 差异如实记录
+    no_git = verify_media_build_stamp({"build_stamp_path": str(stamp)}, {**actual, "fork_commit": None})
+    assert set(no_git["_mismatch"]) == {"source_rev"}
+
 
 
 def test_media_decoder_threads_must_match_on_both_routes():

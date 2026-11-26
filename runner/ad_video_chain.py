@@ -144,9 +144,13 @@ def validate_ingest_for_tier(ingest: Mapping[str, Any], tier: str) -> None:
 
 
 def bag_freeze_matches(ingest: Mapping[str, Any]) -> bool:
-    tier = (ingest.get("scope") or {}).get("tier")
+    scope = ingest.get("scope") or {}
+    tier, profile = scope.get("tier"), scope.get("video_profile", "rgb24")
     config = json.loads(Path(DEFAULT_TIERS_CONFIG).read_text(encoding="utf-8"))
-    expected = ((config.get("tiers") or {}).get(tier) or {}).get("bag_rollup_sha256")
+    slot = (config.get("tiers") or {}).get(tier) or {}
+    if profile != "rgb24":
+        slot = (slot.get("profiles") or {}).get(profile) or {}
+    expected = slot.get("bag_rollup_sha256")
     return bool(expected) and (ingest.get("fingerprints") or {}).get("bag_rollup_sha256") == expected
 
 

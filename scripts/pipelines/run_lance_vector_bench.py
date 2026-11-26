@@ -90,10 +90,14 @@ def cmd_prepare(a, cfg, task) -> int:
     from runner.vector_bench_data import COHERE_V3_LANG_COUNTS, prepare
 
     d = task["dataset"]
-    manifest = prepare(Path(a.source_dir), Path(a.work_dir), langs=d.get("langs") or list(COHERE_V3_LANG_COUNTS),
+    source = dict(d.get("source") or {"kind": "parquet"})
+    if source.get("rowmap"):
+        source["rowmap"] = str(ROOT / source["rowmap"])       # 对照表随代码入库，按仓库路径解析
+    manifest = prepare(Path(a.source_dir), Path(a.work_dir), langs=d.get("langs") or None,
                        base_rows=int(d["base_rows"]), n_queries=int(d["queries"]), mode=d["mode"],
                        seed=int(d["seed"]), geo_cfg=cfg["geo"], rows_per_file=int(d["rows_per_file"]),
-                       data_storage_version=d["data_storage_version"], hash_sources=not a.no_hash)
+                       data_storage_version=d["data_storage_version"], hash_sources=not a.no_hash,
+                       source=source)
     print(json.dumps({"counts": manifest["counts"], "filter_indexes": manifest["filter_indexes"]}, ensure_ascii=False))
     return 0
 

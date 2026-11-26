@@ -47,3 +47,32 @@ def find_ffmpeg() -> str:
 def find_ffprobe() -> str:
     """定位 ffprobe（override env：`VOLC_FFPROBE`）；与 ffmpeg 同根因、同解析逻辑。"""
     return _find_tool("ffprobe", "VOLC_FFPROBE")
+
+
+THREADS_ENV = "VOLC_FFMPEG_THREADS"
+
+
+def thread_limit() -> int | None:
+    """ffmpeg 线程上限（env `VOLC_FFMPEG_THREADS`，正整数）；未设置时不限制，保持 ffmpeg 自身默认。
+
+    统一入口在 controlled 线程策略下设为每个 worker 的 CPU 槽数（当前为 1），oob 不设置。
+    """
+    raw = os.environ.get(THREADS_ENV, "").strip()
+    if not raw:
+        return None
+    value = int(raw)
+    if value < 1:
+        raise ValueError(f"{THREADS_ENV} must be a positive integer, got {raw!r}")
+    return value
+
+
+def limit_threads(cmd: list[str]) -> list[str]:
+    """给一条 ffmpeg 命令加线程上限：解码与滤镜线程（最前）和编码线程（输出路径前）。
+
+    只改线程数，不改滤镜、编码参数与输出；未设置上限时原样返回。最后一个参数须是输出路径。
+    """
+    n = thread_limit()
+    if n is None or len(cmd) < 3:
+        return list(cmd)
+    n_s = str(n)
+    return [cmd[0], "-threads", n_s, "-filter_threads", n_s, *cmd[1:-1], "-threads", n_s, cmd[-1]]

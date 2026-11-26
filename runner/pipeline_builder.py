@@ -89,9 +89,31 @@ def _batch_mapper_udf_enabled() -> bool:
     return bool(_udf_parallel_opts())
 
 
-def _make_mapper_udf(fn, return_dtype: DataType | None = None):
-    """将 Python mapper 函数包装为 Daft UDF（返回 string 列）。"""
+def _make_mapper_udf(fn, return_dtype: DataType | None = None, *, use_process: bool = False):
+    """将 Python mapper 函数包装为 Daft UDF（返回 string 列）。
+
+    use_process=True（算子列入 VOLC_PROCESS_UDF_OPS）：每个分区在独立子进程执行，由 Ray 按空闲 CPU 动态派发；
+    不开 actor 池、不接全局 concurrency。UDF 形式与不列入时相同（批 / 行式，含各自的 null 语义），只改执行位置。
+    """
     return_dtype = DataType.string() if return_dtype is None else return_dtype
+    if use_process:
+        if _batch_mapper_udf_enabled():
+            batch_size = _udf_parallel_opts().get("batch_size")
+
+            @daft.udf(return_dtype=return_dtype, use_process=True, **({"batch_size": batch_size} if batch_size else {}))
+            def process_batch_udf(s):
+                vals = s.to_pylist() if hasattr(s, "to_pylist") else list(s)
+                if not vals:
+                    return []
+                return [fn(v) if v is not None else None for v in vals]
+
+            return process_batch_udf
+
+        @daft.func(return_dtype=return_dtype, use_process=True)
+        def process_row_udf(s: str) -> str:
+            return fn(s)
+
+        return process_row_udf
     if _batch_mapper_udf_enabled():
         @daft.udf(return_dtype=return_dtype, **_udf_parallel_opts())
         def udf(s):
@@ -110,8 +132,13 @@ def _make_mapper_udf(fn, return_dtype: DataType | None = None):
     return udf
 
 
-# 默认在独立子进程里执行的 filter（模型 filter，绕开 Ray worker 的 GIL）；VOLC_PROCESS_UDF_OPS 可覆盖，设为空串则全部关闭
-_DEFAULT_PROCESS_UDF_OPS = "language_id_score_filter,perplexity_filter"
+# 默认在独立子进程里执行的 UDF（绕开单个 Ray worker 进程的 GIL）；VOLC_PROCESS_UDF_OPS 可覆盖，设为空串则全部关闭。
+# filter、string mapper、去重 key、向量 mapper 都认这张表。图像 CPU 步骤在单进程里多线程只用上约 5 核
+# （10.9 万张对比，输出逐行一致：140 s → 73 s），故默认列入；只改执行位置，不改算子。
+_DEFAULT_PROCESS_UDF_OPS = ",".join((
+    "language_id_score_filter", "perplexity_filter",
+    "download_file_mapper", "image_shape_filter", "image_aspect_ratio_filter", "image_size_filter", "image_blur_mapper",
+    "image_deduplicator", "image_clip_vectorize_mapper"))
 
 
 def process_udf_ops() -> frozenset[str]:
@@ -757,7 +784,7 @@ def _apply_native_image_aspect_filter(
 def _apply_native_download(df: daft.DataFrame, field: str) -> tuple[daft.DataFrame, str]:
     """D：download_file_mapper 退场到 Daft 原生 `col.download()`。
 
-    stand-in（ops.spec_stub_ops.dj_download_file）是 urllib UDF：把 URL 落盘、返回本地路径。
+    stand-in（ops.io_ops.dj_download_file）是 urllib UDF：把 URL 落盘、返回本地路径。
     原生 `download()` 直接产出 **bytes 列**（本地路径 / file:// / http(s) 均可，本机 smoke 验），
     与"下载→bytes→decode"的真实业务形态一致，且下游原生 image 算子会按列 dtype 自动走 blob decode
     （见 _field_is_binary）。on_error='null' 让坏 URL 出 null 而非炸整批（对齐 stand-in 的宽松语义）。
@@ -911,6 +938,44 @@ def _pipeline_execution_groups(
     return groups
 
 
+def udf_actor_pools(pipeline: list[dict[str, Any]], profile: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """The actor-pool UDF groups this pipeline will actually open under the given profile.
+
+    Counted from the real execution groups (fusion, official-op boundaries, native routes), not from the raw
+    step list: a fused mapper block is one pool; native-expression mappers, vector-emit mappers (no concurrency)
+    and native MinHash dedup open none; row filters are daft.func and never take actor concurrency.
+    Ops listed in VOLC_PROCESS_UDF_OPS run as per-partition subprocesses and open no pool either.
+    """
+    profile = profile or {}
+    _, body = _split_trailing_sink(pipeline)
+    native_expressions, _, operator_implementations = _operator_selection(profile)
+    fuse = _fuse_mappers_enabled(profile) and not (native_expressions or operator_implementations)
+    groups = _pipeline_execution_groups(body, fuse_mappers=fuse,
+                                        official_text_ops=_official_text_ops_enabled(profile),
+                                        official_media_ops=_official_media_ops_enabled(profile))
+    from ops.vectorize_ops import VECTOR_EMIT_OPS
+
+    listed = process_udf_ops()
+    pools = []
+    for kind, steps in groups:
+        ops = [step_dj_ops(s) for s in steps]
+        if ops and all(op in listed for op in ops):
+            continue
+        if kind in ("mapper", "fused_mappers"):
+            udf_steps = [s for s in steps
+                         if not ((s.get("params") or {}).get("emit_vector") and step_dj_ops(s) in VECTOR_EMIT_OPS)
+                         and not (native_expressions and not s.get("params")
+                                  and step_dj_ops(s) in {**_NATIVE_REGEX_MAPPERS, **_NATIVE_CHAR_MAP_MAPPERS,
+                                                         "download_file_mapper": None})]
+            if udf_steps:
+                pools.append({"kind": kind, "ops": ops})
+        elif kind == "deduplicator":
+            op, params = ops[0], steps[0].get("params")
+            if op == "image_deduplicator" or (op == "document_minhash_deduplicator" and not params):
+                pools.append({"kind": "dedup_key", "ops": ops})
+    return pools
+
+
 def _apply_execution_group(
     df: daft.DataFrame,
     current_field: str,
@@ -974,7 +1039,9 @@ def _apply_execution_group(
             return x
 
         out_field = f"_fused_mappers_{group_idx}_out"
-        df = df.with_column(out_field, _make_mapper_udf(fused_fn)(col(current_field)))
+        listed = process_udf_ops()
+        df = df.with_column(out_field, _make_mapper_udf(
+            fused_fn, use_process=all(step_dj_ops(s) in listed for s in steps))(col(current_field)))
         return df, out_field
     if group_kind == "mapper":
         if native_expressions and _native_frame_extraction_supported(steps[0]):
@@ -1082,7 +1149,19 @@ def _apply_deduplicator(
         raise NotImplementedError(f"Unsupported deduplicator: {dj_ops}")
 
     key_col = f"_dedup_key_{dj_ops}"
-    df = df.with_column(key_col, _make_mapper_udf(key_fn)(col(current_field)))
+    df = df.with_column(key_col, _make_mapper_udf(key_fn, use_process=dj_ops in process_udf_ops())(col(current_field)))
+    if id_field and id_field != current_field and id_field in column_names(df):
+        # 带样本键：代表行与不带键时相同（每桶取 current_field 最小值，同值再取最小样本键），样本键随行保留，
+        # 产物能对应原样本。只在 task.input.id_field 声明时走这里，旧任务不变。
+        # 用窗口 row_number 单次扫描：不能让同一上游被两次聚合引用——Daft 会把上游整条 UDF 链各算一遍、
+        # actor 池起两份，超出 CPU 预算后 actor 启动超时。
+        from daft import Window
+        from daft.functions import row_number
+        w = Window().partition_by(key_col).order_by([current_field, id_field])
+        out = (df.select(col(key_col), col(current_field), col(id_field))
+               .with_column("_dedup_rn", row_number().over(w))
+               .where(col("_dedup_rn") == 1))
+        return out.select(col(current_field), col(id_field)), current_field
     try:
         df = df.groupby(col(key_col)).agg(col(current_field).min().alias(current_field))
     except Exception:
@@ -1325,7 +1404,10 @@ def _apply_single_step(
         if params.get("emit_vector") and dj_ops in VECTOR_EMIT_OPS:
             vec_fn = resolve_vector_fn(dj_ops, params)  # D2：文本向量恒真实现（缺库 loud fail）
             out_field = f"_{dj_ops}_{seq}_out"
-            df = df.with_column(out_field, _make_vector_mapper_udf(vec_fn)(col(current_field)))
+            # Listed in VOLC_PROCESS_UDF_OPS → per-partition subprocess (same switch as the filters);
+            # inline otherwise, where every partition shares the executor process and its GIL.
+            exec_mode = "process" if dj_ops in process_udf_ops() else "inline"
+            df = df.with_column(out_field, _make_vector_mapper_udf(vec_fn, exec_mode=exec_mode)(col(current_field)))
             return df, out_field
         if native_expressions and official_text_ops and not params:
             from ops.text_alignment_candidate import native_replace_steps
@@ -1349,7 +1431,8 @@ def _apply_single_step(
         out_field = f"_{dj_ops}_{seq}_out"
         # Native download produces bytes; the blur passthrough must retain Binary.
         dtype = DataType.binary() if dj_ops == "image_blur_mapper" and _field_is_binary(df, current_field) else None
-        df = df.with_column(out_field, _make_mapper_udf(mapper_fn, dtype)(col(current_field)))
+        df = df.with_column(out_field, _make_mapper_udf(mapper_fn, dtype, use_process=dj_ops in process_udf_ops())(
+            col(current_field)))
         return df, out_field
     if meta.category == "filter":
         filter_fn = resolve_filter_fn(
@@ -1548,7 +1631,10 @@ def run_daft_text_pipeline(
         dataset_uri = resolved_input.get("dataset_uri", "synthetic://in-memory")
     elif kind == "file_manifest":
         t0 = time.perf_counter()
-        df = daft.from_pydict({field: resolved_input["data"]})
+        _cols = {field: resolved_input["data"]}
+        if id_field and resolved_input.get("id_data") is not None and id_field != field:
+            _cols[id_field] = resolved_input["id_data"]
+        df = daft.from_pydict(_cols)
         input_rows = len(resolved_input["data"])
         api_timings["daft"]["from_pydict_s"] = time.perf_counter() - t0
         dataset_uri = resolved_input.get("dataset_uri", "file://generated")

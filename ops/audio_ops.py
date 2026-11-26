@@ -179,7 +179,7 @@ def dj_audio_ffmpeg_wrapped(
         cmd += ["-af", _ffmpeg_audio_filter_expr(filter_name, filter_kwargs)]
     cmd.append(out)
     # 不再 -v quiet：失败时把 ffmpeg 真实 stderr 带进异常（exit 码无信息量，曾掩盖文件名超限）。
-    proc = subprocess.run(cmd, capture_output=True, text=True)
+    proc = subprocess.run(_ff.limit_threads(cmd), capture_output=True, text=True)
     if proc.returncode != 0:
         raise RuntimeError(
             f"ffmpeg failed (exit {proc.returncode}): {' '.join(cmd)}\n"
@@ -247,7 +247,7 @@ def dj_audio_nmf_snr_ok(
         "-af", "astats=metadata=1:reset=1", "-f", "null", "-",
     ]
     try:
-        subprocess.run(cmd, check=True, capture_output=True, text=True)
+        subprocess.run(_ff.limit_threads(cmd), check=True, capture_output=True, text=True)
     except Exception:
         return False
     return float(min_snr) <= 100.0

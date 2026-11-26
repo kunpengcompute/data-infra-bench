@@ -68,6 +68,7 @@ def split_source_video(source: str, out: Path, *, threshold=0.3, segment_time_s=
                        duration_filter_scope="segment", max_duration_s=600.0, min_duration_s=0.0,
                        physical_scene_stage=False, original_source_duration_prevalidated=False):
     from ops.video_ops import _detect_scene_times, _find_ffmpeg
+    from ops._ffmpeg_utils import limit_threads
 
     start_probe = time.perf_counter()
     clock = probe_source_video(source)
@@ -86,9 +87,9 @@ def split_source_video(source: str, out: Path, *, threshold=0.3, segment_time_s=
     scene_s = 0.0
 
     def encode_window(input_path, start, end, target):
-        subprocess.run([_find_ffmpeg(), "-nostdin", "-v", "error", "-i", input_path,
+        subprocess.run(limit_threads([_find_ffmpeg(), "-nostdin", "-v", "error", "-i", input_path,
                         "-ss", str(start), "-t", str(end - start), "-map", "0:v:0", "-map", "0:a?",
-                        "-c:v", "libx264", "-preset", "ultrafast", "-threads", "1", "-c:a", "aac", str(target)],
+                        "-c:v", "libx264", "-preset", "ultrafast", "-threads", "1", "-c:a", "aac", str(target)]),
                        check=True, capture_output=True)
 
     if physical_scene_stage:
@@ -104,8 +105,8 @@ def split_source_video(source: str, out: Path, *, threshold=0.3, segment_time_s=
             if scenes:
                 encode_window(source, start, end, target)
             else:
-                subprocess.run([_find_ffmpeg(), "-nostdin", "-v", "error", "-i", source,
-                                "-map", "0:v:0", "-map", "0:a?", "-c", "copy", str(target)],
+                subprocess.run(limit_threads([_find_ffmpeg(), "-nostdin", "-v", "error", "-i", source,
+                                "-map", "0:v:0", "-map", "0:a?", "-c", "copy", str(target)]),
                                check=True, capture_output=True)
             scene_s += time.perf_counter() - stage_start
             probe_start = time.perf_counter()

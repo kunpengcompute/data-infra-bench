@@ -137,11 +137,22 @@ def build_file_manifest_input(inp: dict[str, Any], target_rows: Any = None) -> d
                     g.write(_json.dumps(o, ensure_ascii=False) + "\n")
             jsonl_out = str(resolved_jsonl)
             paths = [o.get(field, "") for o in exec_objs]  # 已解析
+            # 显式 input.id_field：把清单里的样本键（如 sample_id）一并带进数据，写出时与产物同行，
+            # 下游可按它关联回原图。缺键直接报错，不补造。未声明时行为不变（只有路径一列）。
+            id_field = inp.get("id_field")
+            id_data = None
+            if id_field:
+                missing = sum(1 for o in exec_objs if o.get(id_field) in (None, ""))
+                if missing:
+                    raise ValueError(f"file_manifest id_field {id_field!r} missing in {missing} rows of {mp}")
+                id_data = [str(o[id_field]) for o in exec_objs]
             return {
                 "kind": "file_manifest",
                 "field": field,
                 "rows": len(paths),
                 "data": paths,
+                "id_field": id_field or None,
+                "id_data": id_data,
                 "dataset_uri": f"file://{mp}",
                 # 已解析 jsonl（daft data 同源），供 DJ native 读取
                 "jsonl_path": jsonl_out,

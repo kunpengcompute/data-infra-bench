@@ -29,24 +29,28 @@ IDENTITY_FIELDS = ("requested_sample_token", "history_index", "camera_id", "stre
                    "width", "height")
 
 
-def psnr_db(a: Any, b: Any) -> float:
-    """RGB24 PSNR；逐字节相同返回 +inf。"""
+def psnr_db(a: Any, b: Any, peak: float = 255.0) -> float:
+    """PSNR（RGB24 峰值 255，GRAY12LE 峰值 4095）；逐字节相同返回 +inf。"""
     import numpy as np
     if a.shape != b.shape:
         return float("nan")
     diff = a.astype(np.int32) - b.astype(np.int32)
     mse = float(np.mean(diff * diff))
-    return math.inf if mse == 0.0 else 10.0 * math.log10(255.0 ** 2 / mse)
+    return math.inf if mse == 0.0 else 10.0 * math.log10(peak ** 2 / mse)
 
 
 class IndependentOracle:
     """从请求清单 + 冻结的 frames/streams 表独立算出每个有序目标的期望结果。"""
 
     def __init__(self, frames_uri: str | Path, streams_uri: str | Path, requests: Iterable[Mapping[str, Any]],
-                 stream_root: str | Path | None = None, output_size: tuple[int, int] | None = None):
-        """output_size=(宽, 高) 时，期望像素先经与被测路线同一个 resize_rgb 缩放再算 sha（公共缩放合同）。"""
+                 stream_root: str | Path | None = None, output_size: tuple[int, int] | None = None,
+                 pixel_format: str = "rgb24"):
+        """output_size=(宽, 高) 时，期望像素先经与被测路线同一个公共缩放再算 sha（公共缩放合同）；
+        pixel_format 与被测路线相同（入湖决定：rgb24 / gray12le）。"""
         import lance
-        self.output_size = output_size
+        from runner.ad_video_common import pixel_spec
+        pixel_spec(pixel_format)
+        self.output_size, self.pixel_format = output_size, pixel_format
         self.requests = [dict(r) for r in requests]
         self.stream_root = Path(stream_root) if stream_root is not None else default_stream_root(streams_uri)
         cols = ["stream_id", "frame_seq_id", "camera_id", "gop_id", "gop_start_offset", "gop_end_offset",
@@ -160,15 +164,16 @@ class IndependentOracle:
             stream.thread_type = "AUTO"
             stream.codec_context.thread_count = 0
             for frame in container.decode(stream):
-                arr = frame.to_ndarray(format="rgb24")
+                from runner.ad_video_common import frame_pixels, pixel_array
+                arr = pixel_array(frame_pixels(frame, self.pixel_format), frame.height, frame.width, self.pixel_format)
                 if self.output_size is not None:
                     # 公共缩放：只为被请求 / 被保留的帧缩放并算 sha（其余帧仍完整顺序解码，只是不缩放）
                     want = sha_only if sha_only is not None else keep
                     if want is not None and n not in want:
                         n += 1
                         continue
-                    from runner.ad_video_common import resize_rgb
-                    arr = resize_rgb(arr, *self.output_size)
+                    from runner.ad_video_common import resize_pixels
+                    arr = resize_pixels(arr, *self.output_size, self.pixel_format)
                 hashes[n] = hashlib.sha256(arr.tobytes()).hexdigest()
                 if keep is not None and n in keep:
                     pixels[n] = arr
@@ -257,5 +262,7 @@ class IndependentOracle:
             violations.append(f"{path} {key}: rgb_sha256 与顺序完整解码不一致")
             if pixels is not None and key in pixels:
                 _, ref, _ = self._decode_stream(e["stream_id"], keep={e["frame_seq_id"]})
-                psnr[key] = psnr_db(pixels[key], ref[e["frame_seq_id"]])
+                from runner.ad_video_common import pixel_spec
+                psnr[key] = psnr_db(pixels[key], ref[e["frame_seq_id"]],
+                                    peak=float(pixel_spec(self.pixel_format)["value_range"][1]))
         return {"violations": violations, "n_ok": n_ok, "psnr_db": psnr}

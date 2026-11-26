@@ -63,7 +63,7 @@ def _run_ffmpeg(
         cmd += extra_args
     cmd.append(output_path)
     # 不再 -v quiet：失败时把 ffmpeg 真实 stderr 带进异常，便于定位（exit 码无信息量）。
-    proc = subprocess.run(cmd, capture_output=True, text=True)
+    proc = subprocess.run(_ff.limit_threads(cmd), capture_output=True, text=True)
     if proc.returncode != 0:
         raise RuntimeError(
             f"ffmpeg failed (exit {proc.returncode}): {' '.join(cmd)}\n"
@@ -367,7 +367,7 @@ def dj_video_ffmpeg_wrapped(
 
     cmd += ["-vf", _ffmpeg_video_filter_expr(filter_name, filter_kwargs), "-map", "0:v:0"]
     cmd.append(out)
-    subprocess.run(cmd, check=True, capture_output=True)
+    subprocess.run(_ff.limit_threads(cmd), check=True, capture_output=True)
     return out
 
 
@@ -406,7 +406,7 @@ def _detect_scene_times(input_path: str, threshold: float, *, strict: bool = Fal
     ffmpeg = _find_ffmpeg()
     cmd = [ffmpeg, "-nostdin", "-hide_banner", "-i", input_path,
            "-vf", f"select='gt(scene,{threshold})',showinfo", "-f", "null", "-"]
-    proc = subprocess.run(cmd, capture_output=True, text=True)
+    proc = subprocess.run(_ff.limit_threads(cmd), capture_output=True, text=True)
     if strict and proc.returncode != 0:
         raise RuntimeError(f"scene detection failed: {(proc.stderr or '')[-2000:]}")
     times: list[float] = []
@@ -523,7 +523,7 @@ def dj_video_motion_score_ok(
         "-vf", "freezedetect=n=-60dB:d=0.5", "-f", "null", "-",
     ]
     try:
-        subprocess.run(cmd, check=True, capture_output=True, text=True)
+        subprocess.run(_ff.limit_threads(cmd), check=True, capture_output=True, text=True)
     except Exception:
         return False
     return float(min_score) <= 1.0

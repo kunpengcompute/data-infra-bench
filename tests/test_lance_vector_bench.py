@@ -71,7 +71,7 @@ def test_thread_env_matches_core_count():
 def test_tier_config_is_consistent():
     t = CFG["tiers"]
     assert (t["R1"]["physical_cores"], t["R1"]["memory_gib"]) == (12, 6)
-    assert (t["R2"]["physical_cores"], t["R2"]["memory_gib"], t["R2"]["numa"]) == (80, 640, "spread")
+    assert (t["R2"]["physical_cores"], t["R2"]["memory_gib"], t["R2"]["numa"]) == (168, 1344, "spread")
     ray = json.loads((ROOT / "configs" / "ray_profile.json").read_text())["profiles"]["cross_arch"]
     assert (ray["ray_cpus"], ray["total_gb"]) == (t["R2"]["physical_cores"], t["R2"]["memory_gib"])
 

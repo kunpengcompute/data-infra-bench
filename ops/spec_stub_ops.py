@@ -8,11 +8,11 @@ or semantic-equivalence claims.
 from __future__ import annotations
 
 import hashlib
-import os
-import shutil
-import urllib.request
 from pathlib import Path
 from typing import Callable
+
+# download_file_mapper 是 CPU 真实操作（本地路径透传 / URL 落盘），实现在 ops.io_ops，不属于占位。
+from ops.io_ops import dj_download_file  # noqa: F401  (re-export: SPEC_STUB_MAPPER_REGISTRY)
 
 
 def _stable_score(value: str, *, modulo: int = 1000) -> float:
@@ -37,51 +37,31 @@ def dj_perplexity_ok(
     return len(str(text).strip()) >= int(min_len) and float(max_ppl) >= 0
 
 
-def dj_download_file(path_or_url: str, *, output_dir: str | None = None, **_: object) -> str:
-    """Materialize a URL or pass through an existing local file path."""
-    if not path_or_url:
-        return path_or_url
-    if os.path.exists(path_or_url):
-        return path_or_url
-    out_root = Path(output_dir or os.environ.get("VOLC_DE_BENCH_DOWNLOAD_DIR", "/tmp/volc_bench_downloads"))
-    out_root.mkdir(parents=True, exist_ok=True)
-    name = Path(path_or_url.split("?", 1)[0]).name or "downloaded_file"
-    dst = out_root / name
-    if dst.exists():
-        return str(dst)
-    if path_or_url.startswith(("http://", "https://")):
-        try:
-            with urllib.request.urlopen(path_or_url, timeout=30) as r, open(dst, "wb") as f:
-                shutil.copyfileobj(r, f)
-            return str(dst)
-        except Exception:
-            return path_or_url
-    return path_or_url
-
-
 # GPU/NPU mock(Mock 规范 §三.2):确定性内容(input+seed+mock 版本)+ 0ms;provenance 见
 # ops.mock_provenance.mock_result_meta。engine_best 专用,不冒充真实推理,报告不得简称"已跑通"。
 def dj_video_aesthetics_ok(path: str, *, min_score: float = 0.0, **_: object) -> bool:
-    from ops.mock_provenance import mock_score
-    return mock_score(path) >= float(min_score)
+    from ops.mock_provenance import mock_input_id, mock_score
+    return mock_score(mock_input_id(path), "video_aesthetics_filter") >= float(min_score)
 
 
 def dj_video_caption(path: str, **_: object) -> str:
-    from ops.mock_provenance import mock_caption
-    return mock_caption(path)
+    from ops.mock_provenance import mock_caption, mock_input_id
+    return mock_caption(mock_input_id(path))
 
 
 def dj_image_aesthetics_ok(path: str, *, min_score: float = 0.0, **_: object) -> bool:
-    from ops.mock_provenance import mock_score
-    return mock_score(path) >= float(min_score)
+    from ops.mock_provenance import mock_input_id, mock_score
+    return mock_score(mock_input_id(path), "image_aesthetics_filter") >= float(min_score)
 
 
 def dj_image_text_similarity_ok(path: str, *, min_score: float = 0.0, **_: object) -> bool:
-    from ops.mock_provenance import mock_score
-    return mock_score(path) >= float(min_score)
+    from ops.mock_provenance import mock_input_id, mock_score
+    return mock_score(mock_input_id(path), "image_text_similarity_filter") >= float(min_score)
 
 
 def dj_image_clip_vectorize(path: str, *, dim: int = 16, **_: object) -> str:
+    # 旧版字符串占位（不符合 fixed_size_list 合同，mock_manifest 记 contract_ok=false）。
+    # 保留给 pipeline_image_full_min@v0 原样复现；符合合同的版本用 emit_vector 走 mock_vector。
     return f"image_embedding_stub:{Path(path).name}:dim={int(dim)}"
 
 

@@ -22,16 +22,18 @@ import pytest
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _MODEL_FILTERS = {"language_id_score_filter", "perplexity_filter"}
+_IMAGE_CPU_OPS = {"download_file_mapper", "image_shape_filter", "image_aspect_ratio_filter", "image_size_filter", "image_blur_mapper",
+                  "image_deduplicator", "image_clip_vectorize_mapper"}
 
 
 # ─────────────────────────── 默认开关 ───────────────────────────
 
-def test_default_process_ops_are_the_two_model_filters(monkeypatch):
+def test_default_process_ops_are_model_filters_and_image_cpu_steps(monkeypatch):
     pytest.importorskip("daft")
     from runner.pipeline_builder import process_udf_ops
 
     monkeypatch.delenv("VOLC_PROCESS_UDF_OPS", raising=False)
-    assert process_udf_ops() == frozenset(_MODEL_FILTERS)
+    assert process_udf_ops() == frozenset(_MODEL_FILTERS | _IMAGE_CPU_OPS)
 
 
 @pytest.mark.parametrize("raw, expected", [
@@ -178,7 +180,7 @@ def test_pipeline_metrics_carry_filter_execution(monkeypatch, tmp_path):
                                  cluster_profile={"use_ray": False, "materialize_policy": "end"})
     modes = {r["dj_ops"]: r["mode"] for r in res["filter_execution"]}
     assert modes == {"alphanumeric_filter": "row", "perplexity_filter": "use_process"}
-    assert res["process_udf_ops"] == sorted(_MODEL_FILTERS)
+    assert res["process_udf_ops"] == sorted(_MODEL_FILTERS | _IMAGE_CPU_OPS)
     assert any(r["is_stub"] for r in res["filter_execution"])
 
 
@@ -627,7 +629,10 @@ def test_selectolax_below_1_wherever_dj_is_installed():
 
     覆盖 pyproject extras、uv.lock 锁定版本、两份 deploy requirements 与离线安装脚本。
     """
-    import tomllib
+    try:
+        import tomllib
+    except ModuleNotFoundError:  # Python 3.10 用第三方 tomli
+        import tomli as tomllib
 
     def spec_of(lines: list[str]) -> str:
         return next(x for x in lines if re.match(r"selectolax\b", x))
@@ -655,3 +660,68 @@ def test_selectolax_below_1_wherever_dj_is_installed():
         assert spec_of(lines) in ("selectolax==0.4.10", "selectolax<1.0"), rel
     sh = (_REPO_ROOT / "deploy/install_wheels_offline.sh").read_text(encoding="utf-8")
     assert '"selectolax<1.0"' in sh and '"selectolax.parser"' in sh
+
+
+def test_vector_mapper_follows_process_udf_ops(monkeypatch):
+    import runner.pipeline_builder as pb
+    seen = []
+    real = pb._make_vector_mapper_udf
+    monkeypatch.setattr(pb, "_make_vector_mapper_udf", lambda fn, exec_mode="inline": seen.append(exec_mode) or real(fn, exec_mode=exec_mode))
+    daft = pytest.importorskip("daft")
+    step = {"dj_ops": "image_clip_vectorize_mapper", "category": "mapper", "params": {"dim": 8, "emit_vector": True}}
+    for env, want in (("image_clip_vectorize_mapper", "process"), ("", "inline")):
+        monkeypatch.setenv("VOLC_PROCESS_UDF_OPS", env)
+        df = daft.from_pydict({"p": ["a.jpg"]})
+        pb._apply_execution_group(df, "p", "mapper", [step], native_length_filter=False, group_idx=0)
+        assert seen[-1] == want
+
+
+def test_string_mapper_and_dedup_key_follow_process_udf_ops(monkeypatch):
+    """Listed mappers / dedup keys become per-partition subprocess UDFs; unlisted ones keep the old path."""
+    import runner.pipeline_builder as pb
+    daft = pytest.importorskip("daft")
+    seen = []
+    real = pb._make_mapper_udf
+    monkeypatch.setattr(pb, "_make_mapper_udf",
+                        lambda fn, dtype=None, *, use_process=False: seen.append(use_process) or real(fn, dtype, use_process=use_process))
+    blur = {"dj_ops": "image_blur_mapper", "category": "mapper", "params": {"threshold": 0.0}}
+    dedup = {"dj_ops": "image_deduplicator", "category": "deduplicator"}
+    for env, want in (("image_blur_mapper,image_deduplicator", True), ("", False)):
+        monkeypatch.setenv("VOLC_PROCESS_UDF_OPS", env)
+        df = daft.from_pydict({"p": ["a.jpg"]})
+        pb._apply_execution_group(df, "p", "mapper", [blur], native_length_filter=False, group_idx=0)
+        pb._apply_execution_group(df, "p", "deduplicator", [dedup], native_length_filter=False, group_idx=1)
+        assert seen[-2:] == [want, want]
+
+
+@pytest.mark.parametrize("batch", [False, True])
+def test_process_mapper_udf_keeps_the_inline_udf_shape(monkeypatch, batch):
+    """Subprocess mappers keep the row / batch form of the inline path, null handling included."""
+    import runner.pipeline_builder as pb
+    daft = pytest.importorskip("daft")
+    from daft import col
+    monkeypatch.setattr(pb, "_batch_mapper_udf_enabled", lambda: batch)
+    monkeypatch.setattr(pb, "_udf_parallel_opts", lambda: {})
+    df = daft.from_pydict({"p": ["a", "bc"]})
+    for proc in (False, True):
+        assert df.with_column("o", pb._make_mapper_udf(str.upper, use_process=proc)(col("p"))).to_pydict()["o"] == ["A", "BC"]
+    nulls = daft.from_pydict({"p": ["a", None]})
+    if batch:   # batch form passes null through
+        assert nulls.with_column("o", pb._make_mapper_udf(str.upper, use_process=True)(col("p"))).to_pydict()["o"] == ["A", None]
+    else:       # row form calls fn(None) exactly as the inline row UDF does
+        with pytest.raises(Exception):
+            nulls.with_column("o", pb._make_mapper_udf(str.upper, use_process=True)(col("p"))).to_pydict()
+
+
+def test_udf_actor_pools_skip_process_listed_ops(monkeypatch):
+    from runner.pipeline_builder import udf_actor_pools
+    pytest.importorskip("daft")
+    steps = [{"dj_ops": "download_file_mapper", "category": "mapper"},
+             {"dj_ops": "image_shape_filter", "category": "filter", "params": {}},
+             {"dj_ops": "image_blur_mapper", "category": "mapper", "params": {"threshold": 0.0}},
+             {"dj_ops": "image_deduplicator", "category": "deduplicator"}]
+    monkeypatch.setenv("VOLC_PROCESS_UDF_OPS", "")
+    assert [p["ops"] for p in udf_actor_pools(steps, {})] == [["download_file_mapper"], ["image_blur_mapper"],
+                                                             ["image_deduplicator"]]
+    monkeypatch.delenv("VOLC_PROCESS_UDF_OPS", raising=False)
+    assert udf_actor_pools(steps, {}) == []

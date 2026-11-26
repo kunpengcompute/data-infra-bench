@@ -63,18 +63,18 @@
       "numa": "single"
     },
     "R2": {
-      "purpose": "典配档：configs/ray_profile.json cross_arch，跨机器对比口径",
-      "physical_cores": 80,
-      "memory_gib": 640,
+      "purpose": "典配档：configs/ray_profile.json cross_arch，跨机器对比口径；v1 起不再测量（检索固定 R1）",
+      "physical_cores": 168,
+      "memory_gib": 1344,
       "numa": "spread"
     },
     "R3": {
-      "purpose": "对照档（可选）：12 核按 1:8 配 96 GiB",
+      "purpose": "对照档（可选）：12 核按 1:8 配 96 GiB；v1 起不再测量（检索固定 R1）",
       "physical_cores": 12,
       "memory_gib": 96,
       "numa": "single"
     },
-    "S": {
+    "B": {"purpose": "建索引档：16 核 / 32 GiB，只用于构建索引", "physical_cores": 16, "memory_gib": 32, "numa": "single"}, "S": {
       "purpose": "本地主机冒烟：只验证框架，不出结论",
       "physical_cores": 4,
       "memory_gib": 4,

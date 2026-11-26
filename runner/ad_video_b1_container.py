@@ -28,16 +28,29 @@ from typing import Any, Iterable, Mapping
 
 CANDIDATE_PATH = "b1c"
 OFFICIAL_SHA256 = "f6ce550151868374534af2701f2f0664eea697dc48e55b17661b84debe36066f"
+# 每种输出格式各认一份维护者 B1：rgb24 = 上面的冻结版；gray12le 版由维护者提供后在此登记 SHA256，
+# 登记前 GRAY12LE 线不运行 B1（不拿 RGB 版或自写实现充当灰度 B1）。
+OFFICIAL_SHA256_BY_FORMAT: dict[str, str | None] = {"rgb24": OFFICIAL_SHA256, "gray12le": "ea790811cd24adb0c516c94c5fd1a7fd331b4741cbccee1d0ef310a582abe63e"}
 B1C_MEDIA_TABLE = "ad_video_b1c_media.lance"
 FAIL_WRONG_FRAME = "b1_wrong_frame"
 
 
-def load_official(path: str | Path):
+def official_sha256_for(pixel_format: str = "rgb24") -> str:
+    want = OFFICIAL_SHA256_BY_FORMAT.get(pixel_format)
+    if pixel_format == "rgb24":
+        want = OFFICIAL_SHA256          # 测试可替换冻结值
+    if not want:
+        raise ValueError(f"{pixel_format} 版维护者 B1 尚未登记（等维护者提供 official.py 后登记 SHA256），不运行 B1")
+    return want
+
+
+def load_official(path: str | Path, pixel_format: str = "rgb24"):
     """按冻结 SHA256 加载维护者的 official.py；不符直接拒绝（不改源码、不换版本）。"""
+    want = official_sha256_for(pixel_format)
     data = Path(path).read_bytes()
     got = hashlib.sha256(data).hexdigest()
-    if got != OFFICIAL_SHA256:
-        raise ValueError(f"official.py SHA256 {got} 与冻结值 {OFFICIAL_SHA256} 不符，拒绝运行 B1 候选")
+    if got != want:
+        raise ValueError(f"official.py SHA256 {got} 与 {pixel_format} 冻结值 {want} 不符，拒绝运行 B1 候选")
     spec = importlib.util.spec_from_file_location("ad_video_official_b1", str(path))
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
@@ -139,17 +152,21 @@ def _make_b1c(cfg, media_uri: str, official_path: str, fps: int):
     from daft import DataType as T
 
     from runner.ad_video_gop_dataloader import _cls_kwargs, _item_dtype
-    out_t = T.struct({"items": T.list(_item_dtype()), "read_calls": T.int64(), "worker_pid": T.int64()})
+    # 分段（微秒）：维护者 read_frames_batch_b1 整体（Lance Blob 读取 + seek + 解码 + 目标帧转换，函数内部不拆）/ 取出像素
+    out_t = T.struct({"items": T.list(_item_dtype()), "read_calls": T.int64(), "worker_pid": T.int64(),
+                      "seg_b1_call_us": T.int64(), "seg_pixel_unpack_us": T.int64(), "target_frames": T.int64()})
 
     @daft.cls(**_cls_kwargs(cfg))
     class B1ContainerDecoder:
-        def __init__(self, uri: str, official: str, rate: int):
+        def __init__(self, uri: str, official: str, rate: int, pixel_format: str):
             import lance
-            self.official = load_official(official)
+            self.official = load_official(official, pixel_format)
             self.ds = lance.dataset(uri)
             tbl = self.ds.to_table(columns=["stream_id"], with_row_id=True)
             self.row_of = dict(zip(tbl.column("stream_id").to_pylist(), tbl.column("_rowid").to_pylist()))
             self.fps = rate
+            self.pixel_format = pixel_format
+            self.decode_threads = cfg.decode_threads
 
         @daft.method.batch(return_dtype=out_t, batch_size=cfg.udf_batch_size)
         def __call__(self, stream_id, targets):
@@ -158,9 +175,13 @@ def _make_b1c(cfg, media_uri: str, official_path: str, fps: int):
                 ok_t = [t for t in tl if t["status"] == "ok"]
                 got: dict[int, Any] = {}
                 calls = 0
+                t0 = t1 = time.perf_counter_ns()
                 if ok_t and sid in self.row_of:
                     ids = [int(t["resolved_frame_seq_id"]) for t in ok_t]
-                    frames = self.official.read_frames_batch_b1(self.ds, [(self.row_of[sid], ids)])[0]
+                    t0 = time.perf_counter_ns()
+                    kwargs = {"decode_threads": self.decode_threads} if self.pixel_format == "gray12le" else {}
+                    frames = self.official.read_frames_batch_b1(self.ds, [(self.row_of[sid], ids)], **kwargs)[0]
+                    t1 = time.perf_counter_ns()
                     calls = 1
                     got = {n: f for n, f in zip(ids, frames)}
                 items = []
@@ -176,10 +197,12 @@ def _make_b1c(cfg, media_uri: str, official_path: str, fps: int):
                         items.append(_item_from_b1(t, FAIL_WRONG_FRAME))
                     else:
                         items.append(_item_from_b1(t, None, f))
-                res.append({"items": items, "read_calls": calls, "worker_pid": pid})
+                res.append({"items": items, "read_calls": calls, "worker_pid": pid,
+                            "seg_b1_call_us": (t1 - t0) // 1000, "seg_pixel_unpack_us": (time.perf_counter_ns() - t1) // 1000,
+                            "target_frames": len(ok_t)})
             return res
 
-    return B1ContainerDecoder(media_uri, str(official_path), fps)
+    return B1ContainerDecoder(media_uri, str(official_path), fps, cfg.pixel_format)
 
 
 def _b1c_query(frames_uri, requests, cfg, media_uri: str, official_path: str, fps: int):
@@ -285,14 +308,16 @@ def run_b1c_candidate(frames_uri: str | Path, streams_uri: str | Path, out_dir: 
                                                 _run_worker_tensor_window, _windows, _write_lance, normalise_requests,
                                                 request_rollup, verify_frozen_input)
     from runner.ad_video_oracle import IndependentOracle
-    cfg = exec_config
+    from dataclasses import replace
+    expected = _normalise_ingest_result(ingest_result).get("frozen_output") or {}
+    # 输出格式由入湖决定（与其他路线同一规则）
+    cfg = replace(exec_config, pixel_format=expected.get("output_pixel_format", "rgb24"))
     cfg.validate()
     if cfg.worker_tensor_size is None:
         raise ValueError("B1 候选只按公共张量合同运行：须给 worker_tensor_size（与其他路线一致）")
-    load_official(official_path)                                   # 先在 driver 校验冻结 sha
+    load_official(official_path, cfg.pixel_format)                 # 先在 driver 校验冻结 sha
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
-    expected = _normalise_ingest_result(ingest_result).get("frozen_output") or {}
     root = Path(stream_root) if stream_root is not None else default_stream_root(streams_uri)
     freeze = verify_frozen_input(frames_uri, streams_uri, expected, root)
     reqs = normalise_requests(requests)
@@ -304,16 +329,23 @@ def run_b1c_candidate(frames_uri: str | Path, streams_uri: str | Path, out_dir: 
                   "time_mapping": mapping, "error": "CFR 合同不成立的流已拒绝，不运行 B1"}
         (out / "b1c_result.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
         return report
+    from runner.ad_video_common import MachineLoad
     timing, first_rows = [], None
     rounds_rows: list[list[dict]] = []
+    per_round: list[dict[str, Any]] = []
     for rnd in range(rounds):
         rows_all = []
+        load, round_wall, stats_all = MachineLoad().start(), 0.0, defaultdict(int)
         for w_idx, wreqs in enumerate(_windows(reqs, cfg.batches_per_query)):
             t0 = time.perf_counter()
             df = _b1c_query(frames_uri, wreqs, cfg, build["media_uri"], str(official_path), fps)
             win = _run_worker_tensor_window(CANDIDATE_PATH, df, True, wreqs, cfg)
             wall = time.perf_counter() - t0
+            round_wall += wall
             # ---- 停表 ----
+            for k, v in win["stats"].items():
+                if isinstance(v, int):
+                    stats_all[k] += v
             timing.append({"round": rnd, "window": w_idx, "n_batches": len(win["tensors"]), "n_targets": len(wreqs),
                            "wall_s": round(wall, 6), **{k: round(v, 6) for k, v in win["phase_s"].items()},
                            "tensor_worker_pids": win["stats"].get("tensor_worker_pids"),
@@ -324,10 +356,14 @@ def run_b1c_candidate(frames_uri: str | Path, streams_uri: str | Path, out_dir: 
                 sample = next(iter(win["tensors"].values()))
                 tensor = {"example_batch_shape": list(sample["tensor"].shape), "dtype": str(sample["tensor"].dtype),
                           "layout": sample["layout"], "assembled_in": "daft_udf", "runner": cfg.runner}
+        per_round.append({"round": rnd, "windows_wall_s": round(round_wall, 6), "machine_load": load.stop(),
+                          "segments_us": {k: v for k, v in stats_all.items() if k.startswith("seg_")},
+                          "counts": {k: v for k, v in stats_all.items() if not k.startswith("seg_")}})
         rounds_rows.append(rows_all)
         if first_rows is None:
             first_rows = rows_all
-    oracle = IndependentOracle(frames_uri, streams_uri, reqs, root, output_size=parse_tensor_size(cfg.worker_tensor_size))
+    oracle = IndependentOracle(frames_uri, streams_uri, reqs, root, output_size=parse_tensor_size(cfg.worker_tensor_size),
+                               pixel_format=cfg.pixel_format)
     oracle.decode()
     cmp = oracle.compare(CANDIDATE_PATH, first_rows)
     codes: dict[str, int] = defaultdict(int)
@@ -361,10 +397,10 @@ def run_b1c_candidate(frames_uri: str | Path, streams_uri: str | Path, out_dir: 
         "build": build, "time_mapping": mapping, "tensor": {**tensor, "resize_identity": resize_identity()},
         "exec_config": {**cfg.__dict__}, "freeze": {k: v for k, v in freeze.items() if k.endswith("sha256")},
         "timing": {"batch_wall_s_p50": vp.get("batch_wall_s_p50"), "batch_wall_s_p90": vp.get("batch_wall_s_p90"),
-                   "windows": timing,
+                   "windows": timing, "per_round": per_round,
                    "boundary": "与其他路线 worker 模式相同（TIMING_BOUNDARY_WORKER）：一个窗口 = Daft 查询物化（F 解析 + B1 解码 + "
                                "worker 内公共缩放与组装，daft_query_incl_worker_postprocess_s）+ driver 取 Arrow 视图"
                                "（driver_arrow_view_s）；容器准备（封装 + CFR 校验 + 写表）单独计时，不计入窗口"},
-        "official_sha256": OFFICIAL_SHA256, "fps": fps}
+        "official_sha256": official_sha256_for(cfg.pixel_format), "pixel_format": cfg.pixel_format, "fps": fps}
     (out / "b1c_result.json").write_text(json.dumps(report, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
     return report

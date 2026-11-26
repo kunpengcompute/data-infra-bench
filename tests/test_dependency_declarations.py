@@ -41,6 +41,8 @@ EXTERNAL = {
     "shapely": "AD oracle 独立 venv（scripts/env/setup_nusc_oracle_venv.sh）",
     "jsonschema": "可选：缺失时 parallelism_policy 明确报错并提示安装",
     "benchmarking": "Daft 源码树中的官方 TPC-H 模块（scripts/oob_tpch）",
+    "pypdfium2": "pdfplumber 0.11.10 自带依赖（pypdfium2>=5.9.0）；只用于 PDF largest_first 派发估算页数，读不到时估 0、输出不变",
+    "huggingface_hub": "一次性数据准备：scripts/data/fetch_cohere_v3_ids.py 在能访问 HF 的机器上取 Cohere v3 的 _id，benchmark 主机不运行",
 }
 
 

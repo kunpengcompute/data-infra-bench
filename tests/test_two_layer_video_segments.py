@@ -409,3 +409,50 @@ def test_video_object_stage_always_isolated_no_env_footgun():
     assert "environ.get" not in src                                # 无 env 开关暗门
     assert "_apply_single_step" not in src                         # 列式(单片 raise 穿透 UDF 崩批)已移除
     assert "run_video_object_chain" in src                         # 始终逐行隔离
+
+
+def test_video_decode_cost_reads_frames_times_pixels(tmp_path):
+    av = pytest.importorskip("av")
+    small = str(tmp_path / "small.mp4"); _write_video(av, small, [i * 33 for i in range(10)], wh=(64, 48))
+    big = str(tmp_path / "big.mp4"); _write_video(av, big, [i * 33 for i in range(30)], wh=(128, 96))
+    costs = vs._video_decode_costs([small, big, str(tmp_path / "missing.mp4")])
+    assert costs[1] > costs[0] > 0
+    assert costs[2] == 0.0  # unreadable: dispatched last, processed (and reported) as usual
+
+
+@pytest.mark.parametrize("order", ["input", "largest_first"])
+def test_object_order_only_changes_dispatch_not_survivor_order(tmp_path, monkeypatch, order):
+    pytest.importorskip("daft"); lance = pytest.importorskip("lance"); pa = pytest.importorskip("pyarrow")
+    rows = [{"sample_id": f"s{i}", "file_path": f"/v/{i}.mp4", "bytes": i} for i in range(12)]
+    uri = str(tmp_path / "objects.lance")
+    lance.write_dataset(pa.Table.from_pylist(rows), uri)
+    # Reverse-of-input costs: largest_first must dispatch the last row first yet return input order.
+    monkeypatch.setattr(vs, "_video_decode_costs", lambda paths: [float(i) for i in range(len(paths))])
+    split_only = [s for s in SCENE_TASK_PIPELINE if s["dj_ops"] == "video_split_by_scene_mapper"]
+    assert not vs.partition_video_segment_pipeline(split_only).object_steps
+    survivors, _, rows_in, _, info = vs.run_video_object_stage(uri, split_only, object_order=order)
+    assert rows_in == 12
+    assert [s["sample_id"] for s in survivors] == [r["sample_id"] for r in rows]
+    assert all("_input_order" not in s for s in survivors)
+    assert info["object_order"] == order
+
+
+def test_object_order_rejects_unknown_value(tmp_path):
+    with pytest.raises(ValueError, match="object_order"):
+        vs.run_video_object_stage(str(tmp_path / "x.lance"), SCENE_TASK_PIPELINE, object_order="random")
+
+
+@pytest.mark.parametrize("order", ["input", "largest_first"])
+def test_object_order_with_object_chain_restores_input_order(tmp_path, monkeypatch, order):
+    pytest.importorskip("daft"); lance = pytest.importorskip("lance"); pa = pytest.importorskip("pyarrow")
+    rows = [{"sample_id": f"s{i}", "file_path": f"/v/{i}.mp4", "bytes": i} for i in range(12)]
+    uri = str(tmp_path / "objects.lance")
+    lance.write_dataset(pa.Table.from_pylist(rows), uri)
+    monkeypatch.setattr(vs, "_video_decode_costs", lambda paths: [float(i) for i in range(len(paths))])
+    monkeypatch.setattr(vs, "run_video_object_chain",
+                        lambda src, steps, official_media_ops=False: {"status": "ok", "path": src + ".out"})
+    survivors, _, _, _, info = vs.run_video_object_stage(uri, SCENE_TASK_PIPELINE, object_order=order)
+    assert [s["sample_id"] for s in survivors] == [r["sample_id"] for r in rows]
+    assert [s["file_path"] for s in survivors] == [r["file_path"] + ".out" for r in rows]
+    assert all("_input_order" not in s for s in survivors)
+    assert info["object_stage_failures"]["n_ok"] == 12 and info["object_order"] == order

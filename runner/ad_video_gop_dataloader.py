@@ -36,7 +36,8 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
-from runner.ad_video_common import CAMERAS, default_stream_root, stream_file
+from runner.ad_video_common import (CAMERAS, DEFAULT_PIXEL_FORMAT, default_stream_root, frame_pixels,
+                                    pixel_array, pixel_spec, stream_file)
 from runner.ad_video_rosbag_ingest import lance_table_rollup, stream_files_check
 
 FAIL_CODES = ("missing_camera", "missing_history", "frame_not_indexed", "decode_error", "input_hash_mismatch")
@@ -86,6 +87,18 @@ TIMING_BOUNDARY_WORKER = (
     "sha 计算、结果落盘、golden。交付点是 CPU 张量，不代表 NPU 已消费")
 
 
+def tensor_spec_for(pixel_format: str = DEFAULT_PIXEL_FORMAT) -> dict[str, Any]:
+    """交付张量规格；rgb24 即 TENSOR_SPEC 原样，gray12le 为无通道轴的小端 uint16 GRAY12LE。"""
+    if pixel_format == DEFAULT_PIXEL_FORMAT:
+        return dict(TENSOR_SPEC)
+    spec = pixel_spec(pixel_format)
+    return {**TENSOR_SPEC, "dtype": "uint16（小端）", "color": spec["color"],
+            "value_range": list(spec["value_range"]),
+            "color_conversion": f"解码帧 → {spec['color']}（libswscale；12-bit 单色源为同格式逐行拷贝，样本不变）",
+            "layout": f"标准形状 [history, camera, {spec['layout_suffix'].replace(',', ', ')}]；"
+                      f"非矩形请求（C/负例）为 [slot, {spec['layout_suffix'].replace(',', ', ')}]"}
+
+
 def timing_boundary_for(exec_config: Mapping[str, Any] | None) -> str:
     return TIMING_BOUNDARY_WORKER if (exec_config or {}).get("worker_tensor_size") else TIMING_BOUNDARY
 
@@ -106,6 +119,21 @@ class MediaEnginePreflightError(RuntimeError):
 # 路径 E 的正式基线：the configured media-engine build@b76ee5ba（宿主零拷贝 e287dea6 + 线程选项 dfda45ff
 # + 补齐 python/Cargo.lock）。只认精确提交号：历史 dfda45ff / legacy-build 与任何后代都标 legacy，只作对照。
 MEDIA_ENGINE_CURRENT_COMMIT = "b76ee5ba15d88c72d0ea3982e941f1623dc0ddf1"
+# GRAY12LE 测试线的引擎：外部媒体引擎之上新增 GRAY12LE 输出的版本。
+# B（原版 FFmpeg 8.1.2）与 FB（同版本 + 七补丁）由同一提交构建，只差 FFmpeg 源码；按输出格式各认各的提交，
+# rgb24 线的正式基线不变。
+MEDIA_ENGINE_GRAY12LE_COMMIT = "570a5fa9124233b339aa293a230320495175f73f"
+
+
+def media_engine_commit_for(pixel_format: str = DEFAULT_PIXEL_FORMAT) -> str:
+    """该输出格式认定的引擎提交：rgb24 = 正式基线，gray12le = GRAY12LE 测试线。"""
+    if pixel_format == DEFAULT_PIXEL_FORMAT:
+        return MEDIA_ENGINE_CURRENT_COMMIT
+    if pixel_format == "gray12le":
+        return MEDIA_ENGINE_GRAY12LE_COMMIT
+    raise MediaEnginePreflightError(f"没有为 {pixel_format} 认定的引擎提交")
+# FFmpeg provider 的部署期输出格式；未设置 = rgb24（旧引擎没有这个变量，只能输出 RGB24）。
+MEDIA_OUTPUT_PIXEL_FORMAT_ENV = "LANCE_FFMPEG_OUTPUT_PIXEL_FORMAT"
 # FFmpeg provider 的部署期线程配置；未设置 = 引擎默认严格单线程，设置时引擎同时绑定帧级线程。
 MEDIA_DECODER_THREADS_ENV = "LANCE_FFMPEG_DECODER_THREADS"
 MEDIA_BUILD_STAMP_KEYS = ("source_rev", "dirty", "python_extension_sha256", "engine_sha256")
@@ -125,6 +153,8 @@ class ExecConfig:
     # 公共缩放 + worker 内组装：给出（如 "1280x704"）时，解码后在同一 Daft 查询里按 batch 聚到一个 Ray worker，
     # 用 ad_video_common.resize_rgb 缩放、组装成 uint8 张量后整块返回；None = 原分辨率、driver 组装（既有行为）
     worker_tensor_size: str | None = None
+    # 输出像素格式：由入湖结果 frozen_output.output_pixel_format 决定（缺省 rgb24）；运行时与入湖不一致即拒绝
+    pixel_format: str = DEFAULT_PIXEL_FORMAT
 
     def validate(self) -> None:
         if self.runner not in ("native", "ray"):
@@ -137,6 +167,7 @@ class ExecConfig:
         if self.worker_tensor_size is not None:
             from runner.ad_video_common import parse_tensor_size
             parse_tensor_size(self.worker_tensor_size)
+        pixel_spec(self.pixel_format)
 
 
 def _cls_kwargs(cfg: ExecConfig) -> dict[str, Any]:
@@ -626,8 +657,9 @@ def _decode_hevc(raw: bytes, threads: int = 1) -> list[Any]:
     return frames
 
 
-def _item(target: Mapping[str, Any], code: str | None, frame: Any = None) -> dict[str, Any]:
-    """UDF 输出的一个目标；成功时带 RGB24 字节，失败时只带失败码。"""
+def _item(target: Mapping[str, Any], code: str | None, frame: Any = None,
+          pixel_format: str = DEFAULT_PIXEL_FORMAT) -> dict[str, Any]:
+    """UDF 输出的一个目标；成功时带 pixel_format 紧排像素字节（字段名沿用 rgb），失败时只带失败码。"""
     ok = code is None
     return {"batch_id": target["batch_id"], "slot": int(target["slot"]), "shape": target["shape"],
             "requested_sample_token": target["requested_sample_token"], "history_index": int(target["history_index"]),
@@ -636,7 +668,7 @@ def _item(target: Mapping[str, Any], code: str | None, frame: Any = None) -> dic
             "width": int(frame.width) if ok else target.get("resolved_width"),
             "height": int(frame.height) if ok else target.get("resolved_height"),
             "status": "ok" if ok else "failed", "failure_code": code,
-            "rgb": frame.to_ndarray(format="rgb24").tobytes() if ok else None}
+            "rgb": frame_pixels(frame, pixel_format) if ok else None}
 
 
 def _item_dtype():
@@ -656,8 +688,8 @@ def _make_b1(cfg: ExecConfig, blob_uri: str | Path):
 
     @daft.cls(**_cls_kwargs(cfg))
     class B1Decoder:
-        def __init__(self, uri: str, threads: int):
-            self.reader, self.threads = _BlobReader(uri), threads
+        def __init__(self, uri: str, threads: int, pixel_format: str):
+            self.reader, self.threads, self.pixel_format = _BlobReader(uri), threads, pixel_format
 
         @daft.method.batch(return_dtype=out_t, batch_size=cfg.udf_batch_size)
         def __call__(self, targets):
@@ -675,14 +707,14 @@ def _make_b1(cfg: ExecConfig, blob_uri: str | Path):
                     calls, nbytes = 1, len(raw)
                     frames = _decode_hevc(raw, self.threads)
                     nframes = len(frames)
-                    item = _item(t, None, frames[int(t["resolved_frame_offset"])])
+                    item = _item(t, None, frames[int(t["resolved_frame_offset"])], self.pixel_format)
                 except Exception:  # 单目标失败可观测，不炸整批
                     item = _item(t, "decode_error")
                 out.append({"item": item, "read_calls": calls, "encoded_bytes": nbytes, "decoded_frames": nframes,
                             "worker_pid": pid})
             return out
 
-    return B1Decoder(str(blob_uri), cfg.decode_threads)
+    return B1Decoder(str(blob_uri), cfg.decode_threads, cfg.pixel_format)
 
 
 def _make_b2(cfg: ExecConfig, blob_uri: str | Path):
@@ -698,8 +730,8 @@ def _make_b2(cfg: ExecConfig, blob_uri: str | Path):
 
     @daft.cls(**_cls_kwargs(cfg))
     class B2Decoder:
-        def __init__(self, uri: str, threads: int):
-            self.reader, self.threads = _BlobReader(uri), threads
+        def __init__(self, uri: str, threads: int, pixel_format: str):
+            self.reader, self.threads, self.pixel_format = _BlobReader(uri), threads, pixel_format
 
         @daft.method.batch(return_dtype=out_t, batch_size=cfg.udf_batch_size)
         def __call__(self, stream_id, targets, ranges, gops):
@@ -736,13 +768,13 @@ def _make_b2(cfg: ExecConfig, blob_uri: str | Path):
                         continue
                     frames = decoded.get(int(t["resolved_gop_id"]))
                     offset = int(t["resolved_frame_offset"])
-                    items.append(_item(t, None, frames[offset]) if frames is not None and offset < len(frames)
-                                 else _item(t, "decode_error"))
+                    items.append(_item(t, None, frames[offset], self.pixel_format)
+                                 if frames is not None and offset < len(frames) else _item(t, "decode_error"))
                 out.append({"items": items, "read_calls": calls, "encoded_bytes": nbytes,
                             "decoded_gops": len(decoded), "decoded_frames": nframes, "worker_pid": pid})
             return out
 
-    return B2Decoder(str(blob_uri), cfg.decode_threads)
+    return B2Decoder(str(blob_uri), cfg.decode_threads, cfg.pixel_format)
 
 
 def _target_struct():
@@ -789,8 +821,8 @@ def _make_seq(cfg: ExecConfig, blob_uri: str | Path):
 
     @daft.cls(**_cls_kwargs(cfg))
     class SeqDecoder:
-        def __init__(self, uri: str, threads: int):
-            self.reader, self.threads = _BlobReader(uri), threads
+        def __init__(self, uri: str, threads: int, pixel_format: str):
+            self.reader, self.threads, self.pixel_format = _BlobReader(uri), threads, pixel_format
 
         @daft.method.batch(return_dtype=out_t, batch_size=cfg.udf_batch_size)
         def __call__(self, stream_id, targets):
@@ -813,13 +845,13 @@ def _make_seq(cfg: ExecConfig, blob_uri: str | Path):
                         items.append(_item(t, str(t["failure_code"])))
                         continue
                     seq = int(t["resolved_frame_seq_id"])
-                    items.append(_item(t, None, frames[seq]) if frames is not None and seq < len(frames)
-                                 else _item(t, "decode_error"))
+                    items.append(_item(t, None, frames[seq], self.pixel_format)
+                                 if frames is not None and seq < len(frames) else _item(t, "decode_error"))
                 out.append({"items": items, "read_calls": calls, "encoded_bytes": nbytes,
                             "decoded_frames": len(frames or []), "worker_pid": pid})
             return out
 
-    return SeqDecoder(str(blob_uri), cfg.decode_threads)
+    return SeqDecoder(str(blob_uri), cfg.decode_threads, cfg.pixel_format)
 
 
 def _seq_query(frames_uri: str | Path, blob_uri: str | Path, requests: list[dict[str, Any]], cfg: ExecConfig):
@@ -883,9 +915,12 @@ def _collect_items(tbl, nested: bool) -> tuple[list[dict[str, Any]], list[memory
 
 
 def assemble_tensors(requests: list[dict[str, Any]], meta: list[dict[str, Any]],
-                     views: list[memoryview | None]) -> dict[str, dict[str, Any]]:
-    """按请求顺序把每批目标拷进一块 uint8 RGB24 内存；矩形批 reshape 成 [history, camera, H, W, 3]。"""
+                     views: list[memoryview | None],
+                     pixel_format: str = DEFAULT_PIXEL_FORMAT) -> dict[str, dict[str, Any]]:
+    """按请求顺序把每批目标拷进一块连续内存；矩形批 reshape 成 [history, camera, H, W(, 3)]。"""
     import numpy as np
+    spec = pixel_spec(pixel_format)
+    px = spec["pixel_shape"]
     index = {(m["batch_id"], int(m["slot"])): (m, v) for m, v in zip(meta, views)}
     by_batch: dict[str, list[dict[str, Any]]] = {}
     for r in requests:
@@ -897,12 +932,12 @@ def assemble_tensors(requests: list[dict[str, Any]], meta: list[dict[str, Any]],
         if len(sizes) > 1:
             raise ValueError(f"batch {batch_id} 混合分辨率 {sorted(sizes)}，不能直接组成一个张量（缩放规则待 AD Q3）")
         h, w = sizes.pop() if sizes else (0, 0)
-        flat = np.empty((len(reqs), h, w, 3), dtype=np.uint8)
+        flat = np.empty((len(reqs), h, w, *px), dtype=spec["dtype"])
         valid = np.zeros(len(reqs), dtype=bool)
         for i, r in enumerate(reqs):
             m, v = index.get((batch_id, int(r["slot"])), (None, None))
             if m is not None and m["status"] == "ok" and v is not None:
-                flat[i] = np.frombuffer(v, dtype=np.uint8).reshape(h, w, 3)
+                flat[i] = pixel_array(v, h, w, pixel_format)
                 valid[i] = True
             else:
                 flat[i] = 0
@@ -912,10 +947,10 @@ def assemble_tensors(requests: list[dict[str, Any]], meta: list[dict[str, Any]],
             int(r["slot"]) == i and i == hist.index(int(r["history_index"])) * len(cams) + cams.index(r["camera_id"])
             for i, r in enumerate(reqs))
         if rect:
-            tensor, mask, layout = flat.reshape(len(hist), len(cams), h, w, 3), valid.reshape(len(hist), len(cams)), \
-                "history,camera,height,width,channel"
+            tensor, mask, layout = flat.reshape(len(hist), len(cams), h, w, *px), valid.reshape(len(hist), len(cams)), \
+                f"history,camera,{spec['layout_suffix']}"
         else:
-            tensor, mask, layout = flat, valid, "slot,height,width,channel"
+            tensor, mask, layout = flat, valid, f"slot,{spec['layout_suffix']}"
         out[batch_id] = {"tensor": tensor, "valid": mask, "flat": flat, "layout": layout, "cameras": cams,
                          "history": hist}
     return out
@@ -934,33 +969,46 @@ def _rect_layout(items: list[Mapping[str, Any]]) -> tuple[bool, list[int], list[
     return rect, hist, cams
 
 
-def assemble_resized(items: list[Mapping[str, Any]], width: int, height: int, resizer: Any = None) -> dict[str, Any]:
-    """一个 batch 的解码结果 → 公共缩放后的 uint8 RGB24 张量（worker 内调用，driver 不再组装）。
+def assemble_resized(items: list[Mapping[str, Any]], width: int, height: int, resizer: Any = None,
+                     pixel_format: str = DEFAULT_PIXEL_FORMAT) -> dict[str, Any]:
+    """一个 batch 的解码结果 → 公共缩放后的张量（worker 内调用，driver 不再组装）。
 
     items 按 slot 排序；失败目标位置填 0 并在 valid 里标 False。返回 C 连续张量与逐目标 sha（缩放后像素）。
+    rgb24 为 uint8 [.., H, W, 3]；gray12le 为小端 uint16 [.., H, W]。
     """
     import numpy as np
-    from runner.ad_video_common import resize_rgb
-    resize = resizer if resizer is not None else resize_rgb
+    from runner.ad_video_common import resize_pixels
+    spec = pixel_spec(pixel_format)
+    resize = resizer if resizer is not None else (lambda a, w, h: resize_pixels(a, w, h, pixel_format))
     items = sorted(items, key=lambda r: int(r["slot"]))
-    flat = np.zeros((len(items), height, width, 3), dtype=np.uint8)
+    flat = np.zeros((len(items), height, width, *spec["pixel_shape"]), dtype=spec["dtype"])
     valid = np.zeros(len(items), dtype=bool)
     meta = []
+    seg = {"seg_resize_us": 0, "seg_sha_us": 0, "conversions_resize": 0}
     for i, it in enumerate(items):
         sha = None
         if it["status"] == "ok" and it.get("rgb") is not None:
-            src = np.frombuffer(it["rgb"], dtype=np.uint8).reshape(int(it["height"]), int(it["width"]), 3)
+            src = pixel_array(it["rgb"], it["height"], it["width"], pixel_format)
+            t0 = time.perf_counter_ns()
             flat[i] = resize(src, width, height)
+            t1 = time.perf_counter_ns()
             valid[i] = True
-            sha = hashlib.sha256(flat[i]).hexdigest()
+            seg["seg_resize_us"] += (t1 - t0) // 1000
+            seg["conversions_resize"] += 1
+            if pixel_format == DEFAULT_PIXEL_FORMAT:
+                # rgb24 线沿用既有行为（worker 内逐目标 sha）；结果行的 sha 在停表后由 driver 从交付张量重算，
+                # 新测试线不在计时窗口里做比对用的 sha
+                sha = hashlib.sha256(flat[i]).hexdigest()
+                seg["seg_sha_us"] += (time.perf_counter_ns() - t1) // 1000
         meta.append({**{k: it.get(k) for k in ITEM_FIELDS}, "rgb_sha256": sha})
     rect, hist, cams = _rect_layout(items)
     if rect:
-        tensor = flat.reshape(len(hist), len(cams), height, width, 3)
-        layout = "history,camera,height,width,channel"
+        tensor = flat.reshape(len(hist), len(cams), height, width, *spec["pixel_shape"])
+        layout = f"history,camera,{spec['layout_suffix']}"
     else:
-        tensor, layout = flat, "slot,height,width,channel"
-    return {"tensor": tensor, "valid": valid, "meta": meta, "layout": layout, "cameras": cams, "history": hist}
+        tensor, layout = flat, f"slot,{spec['layout_suffix']}"
+    return {"tensor": tensor, "valid": valid, "meta": meta, "layout": layout, "cameras": cams, "history": hist,
+            "seg": seg}
 
 
 def _make_tensor_stage(cfg: ExecConfig):
@@ -980,10 +1028,10 @@ def _make_tensor_stage(cfg: ExecConfig):
 
     @daft.cls(**_cls_kwargs(cfg))
     class TensorAssembler:
-        def __init__(self, w: int, h: int):
+        def __init__(self, w: int, h: int, pixel_format: str):
             from runner.ad_video_common import SharedResizer
-            self.w, self.h = w, h
-            self.resizer = SharedResizer()      # 复用 swscale 上下文（threads=1）；不缓存帧或结果
+            self.w, self.h, self.pixel_format = w, h, pixel_format
+            self.resizer = SharedResizer(pixel_format)      # 复用 swscale 上下文（threads=1）；不缓存帧或结果
 
         @daft.method.batch(return_dtype=out_t, batch_size=cfg.udf_batch_size)
         def __call__(self, outs):
@@ -1006,13 +1054,23 @@ def _make_tensor_stage(cfg: ExecConfig):
                 stats["worker_pids"] = sorted(x for x in pids if x is not None)
                 if envs - {None}:
                     stats["decoder_threads_env"] = sorted(envs - {None})
-                a = assemble_resized(items, self.w, self.h, self.resizer)
-                res.append({"tensor": a["tensor"].tobytes(), "tensor_shape": list(a["tensor"].shape),
+                t0 = time.perf_counter_ns()
+                a = assemble_resized(items, self.w, self.h, self.resizer, self.pixel_format)
+                t1 = time.perf_counter_ns()
+                payload = a["tensor"].tobytes()
+                t2 = time.perf_counter_ns()
+                for k, v in a["seg"].items():
+                    stats[k] += int(v)
+                # 组装 = 张量分配 + 逐目标缩放写入（不含缩放本身）；序列化 = 整块拷成 Arrow binary
+                stats["seg_tensor_assemble_us"] += max(0, (t1 - t0) // 1000 - a["seg"]["seg_resize_us"]
+                                                       - a["seg"]["seg_sha_us"])
+                stats["seg_serialize_us"] += (t2 - t1) // 1000
+                res.append({"tensor": payload, "tensor_shape": list(a["tensor"].shape),
                             "dtype": str(a["tensor"].dtype), "layout": a["layout"], "valid": a["valid"].tolist(),
                             "meta": a["meta"], "decode_stats": json.dumps(stats), "tensor_worker_pid": pid})
             return res
 
-    return TensorAssembler(width, height)
+    return TensorAssembler(width, height, cfg.pixel_format)
 
 
 def _run_worker_tensor_window(path: str, df, nested: bool, requests: list[dict[str, Any]], cfg: ExecConfig) -> dict[str, Any]:
@@ -1039,13 +1097,15 @@ def _run_worker_tensor_window(path: str, df, nested: bool, requests: list[dict[s
     meta: list[dict[str, Any]] = []
     stats: dict[str, Any] = defaultdict(int)
     pids, tpids, envs = set(), set(), set()
+    spec = pixel_spec(cfg.pixel_format)
+    px = spec["pixel_shape"]
     for i, bid in enumerate(tbl.column("tensor_batch_id").to_pylist()):
-        arr = np.frombuffer(views[i], dtype=np.uint8).reshape(shapes[i])        # CPU 张量：Arrow 缓冲区上的只读视图
-        h, w = shapes[i][-3], shapes[i][-2]
+        arr = np.frombuffer(views[i], dtype=spec["dtype"]).reshape(shapes[i])    # CPU 张量：Arrow 缓冲区上的只读视图
+        h, w = shapes[i][-2 - len(px)], shapes[i][-1 - len(px)]
         m = metas[i]
         hist = sorted({int(x["history_index"]) for x in m})
-        tensors[bid] = {"tensor": arr, "valid": np.asarray(valids[i], dtype=bool).reshape(arr.shape[:-3]),
-                        "flat": arr.reshape(-1, h, w, 3), "layout": layouts[i],
+        tensors[bid] = {"tensor": arr, "valid": np.asarray(valids[i], dtype=bool).reshape(arr.shape[:-2 - len(px)]),
+                        "flat": arr.reshape(-1, h, w, *px), "layout": layouts[i],
                         "cameras": camera_order(x["camera_id"] for x in m), "history": hist}
         meta.extend(m)
         st = json.loads(cols["decode_stats"][i].as_py())
@@ -1089,7 +1149,7 @@ def _run_window(path: str, frames_uri: str | Path, blob_uri: str | Path, request
            else query(frames_uri, blob_uri, requests, cfg)).to_arrow()
     t1 = time.perf_counter()
     meta, views, stats = _collect_items(tbl, nested=nested)
-    tensors = assemble_tensors(requests, meta, views)
+    tensors = assemble_tensors(requests, meta, views, cfg.pixel_format)
     t2 = time.perf_counter()
     if path == "b2":
         stats["groups"] = tbl.num_rows
@@ -1159,17 +1219,20 @@ def _public_remote_url(value: str) -> str:
     return re.sub(r"^(https?://)[^/@]+@", r"\1", value)
 
 
-def _media_abi_version(fork_root: Path) -> str:
+def _media_abi_version(fork_root: Path) -> str | None:
     source = fork_root / "rust" / "lance-media-abi" / "src" / "lib.rs"
-    raw = source.read_text(encoding="utf-8")
+    try:
+        raw = source.read_text(encoding="utf-8")
+    except OSError:
+        return None
     epoch = re.search(r"pub const ABI_EPOCH: u32 = (\d+);", raw)
     lance = re.search(r"pub const LANCE_MAIN_ABI_VERSION: u32 = (\d+);", raw)
     if not epoch or not lance:
-        raise MediaEnginePreflightError(f"无法从 {source} 提取 media ABI 常量")
+        return None
     return f"epoch={epoch.group(1)};lance_main={lance.group(1)}"
 
 
-def _neon_function_count(engine: Path) -> int:
+def _neon_function_count(engine: Path) -> int | None:
     for tool, args in (("objdump", ("-t",)), ("nm", ("-a",))):
         executable = shutil.which(tool)
         if executable is None:
@@ -1177,39 +1240,38 @@ def _neon_function_count(engine: Path) -> int:
         probe = subprocess.run([executable, *args, str(engine)], text=True, capture_output=True, check=False)
         if probe.returncode == 0:
             return len(re.findall(r"ff_[a-z0-9_]*(?:neon|sve2?)[a-z0-9_]*", probe.stdout, re.IGNORECASE))
-    raise MediaEnginePreflightError("无法读取媒体引擎符号表，拒绝跳过 NEON 构建核验")
+    return None
 
 
-def verify_media_build_stamp(record: Mapping[str, Any], actual: Mapping[str, Any]) -> dict[str, Any]:
-    """Python 扩展与引擎 .so 必须由同一次构建（build_media_engine_fork.sh）在当前 fork 提交上产出。
+def _git_or_none(root: Path, *args: str) -> str | None:
+    probe = subprocess.run(["git", "-C", str(root), *args], text=True, capture_output=True, check=False)
+    return (probe.stdout.strip() or None) if probe.returncode == 0 else None
 
-    零拷贝改动在宿主扩展里，只替换引擎 .so 的组合不是任何一个提交的构建，不能进入 E。
-    """
+
+def verify_media_build_stamp(record: Mapping[str, Any], actual: Mapping[str, Any]) -> dict[str, Any] | None:
+    """构建戳（build_media_engine_fork.sh 产出）只作来源记录：没有戳返回 None；有戳时附上与当前扩展、
+    引擎 .so、fork 提交的差异（"_mismatch"），不拒绝运行。"""
     path = record.get("build_stamp_path")
     if not path:
-        raise MediaEnginePreflightError("构建记录缺 build_stamp_path；请用 the external media-engine build procedure 配套重建")
+        return None
     try:
         stamp = json.loads(Path(str(path)).read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
-        raise MediaEnginePreflightError(f"无法读取构建戳 {path}：{exc}") from exc
-    expected = {"source_rev": actual["fork_commit"], "dirty": False,
+        return {"_unreadable": f"{path}: {exc}"}
+    expected = {"source_rev": actual.get("fork_commit"), "dirty": False,
                 "python_extension_sha256": actual["python_extension_sha256"], "engine_sha256": actual["engine_sha256"]}
     mismatch = {key: {"stamp": stamp.get(key), "actual": expected[key]}
                 for key in MEDIA_BUILD_STAMP_KEYS if stamp.get(key) != expected[key]}
-    if mismatch:
-        raise MediaEnginePreflightError(
-            "Python 扩展与引擎 .so 不是在当前 fork 提交上配套构建的（只替换 .so 不被接受）："
-            f"{mismatch}")
-    return stamp
+    return {**stamp, "_mismatch": mismatch or None}
 
 
-def media_engine_generation(fork_root: str | Path, commit: str) -> str:
-    """current = 提交号精确等于 MEDIA_ENGINE_CURRENT_COMMIT；其余提交（含基线的后代）一律 legacy。"""
+def media_engine_generation(fork_root: str | Path, commit: str, pixel_format: str = DEFAULT_PIXEL_FORMAT) -> str:
+    """current = 提交号精确等于该输出格式认定的引擎提交（media_engine_commit_for）；其余提交（含后代）一律 legacy。"""
     probe = subprocess.run(["git", "-C", str(fork_root), "rev-parse", "--verify", f"{commit}^{{commit}}"],
                            text=True, capture_output=True, check=False)
     if probe.returncode != 0:
         raise MediaEnginePreflightError(f"fork 仓库中解析不到提交 {commit}：{probe.stderr.strip()}")
-    return "current" if probe.stdout.strip() == MEDIA_ENGINE_CURRENT_COMMIT else "legacy"
+    return "current" if probe.stdout.strip() == media_engine_commit_for(pixel_format) else "legacy"
 
 
 def check_media_decoder_threads(decoder_threads: int, generation: str, env_value: str | None) -> str | None:
@@ -1224,9 +1286,20 @@ def check_media_decoder_threads(decoder_threads: int, generation: str, env_value
     return expected
 
 
+def check_media_output_format(pixel_format: str, env_value: str | None) -> str | None:
+    """E 的输出格式须与本次入湖决定的格式一致：rgb24 不设变量（或设 rgb24），gray12le 必须显式设置。"""
+    pixel_spec(pixel_format)
+    ok = env_value == pixel_format or (pixel_format == DEFAULT_PIXEL_FORMAT and env_value is None)
+    if not ok:
+        raise MediaEnginePreflightError(
+            f"输出格式不对等：入湖要求 {pixel_format}，{MEDIA_OUTPUT_PIXEL_FORMAT_ENV}="
+            f"{'未设置' if env_value is None else env_value}")
+    return env_value
+
+
 def media_engine_preflight(media_uri: str | Path | None, engine_path: str | Path | None,
                            build_record: str | Path | None = None, *, decoder_threads: int = 1,
-                           allow_legacy: bool = False) -> dict[str, Any]:
+                           allow_legacy: bool = False, pixel_format: str = DEFAULT_PIXEL_FORMAT) -> dict[str, Any]:
     """路径 E 的 fail-closed 检查。M1 的通用 blob 表不是 media-reference 表，不能偷换。"""
     import lance
     method = getattr(lance.LanceDataset, "read_frames_batch", None)
@@ -1246,54 +1319,55 @@ def media_engine_preflight(media_uri: str | Path | None, engine_path: str | Path
             "--media-uri 不是 ads_ffmpeg.import_table 生成的 media-reference 表；"
             "不能对普通 stream blob 调 read_frames_batch")
     if build_record is None:
-        raise MediaEnginePreflightError("路径 E 需要 --media-build-record，冻结 fork commit / Python 扩展 / ABI / NEON 证据")
+        raise MediaEnginePreflightError("路径 E 需要 --media-build-record（扩展与引擎 .so 的 sha256）")
     record = json.loads(Path(build_record).read_text(encoding="utf-8"))
-    required = ("fork_root", "fork_url", "fork_commit", "python_extension_path", "python_extension_sha256",
-                "engine_sha256", "abi_version", "neon_functions")
-    missing = [key for key in required if record.get(key) in (None, "")]
-    fork = Path(str(record.get("fork_root", "")))
+    # 扩展与引擎 .so 的 sha256 必须与构建记录一致（防止步骤之间换文件）；fork 提交、remote、ABI、NEON
+    # 只在记录与本机两边都可得时比对，fork 目录不是 git 仓库或没有 rust 源码时记 null，不拒绝。
+    missing = [key for key in ("python_extension_sha256", "engine_sha256") if record.get(key) in (None, "")]
+    fork = Path(str(record.get("fork_root") or "."))
     try:
-        actual_commit = subprocess.run(["git", "-C", str(fork), "rev-parse", "HEAD"], text=True,
-                                       capture_output=True, check=True).stdout.strip()
-        actual_url = subprocess.run(["git", "-C", str(fork), "remote", "get-url", "origin"], text=True,
-                                    capture_output=True, check=True).stdout.strip()
         ext = Path(importlib.import_module("lance.lance").__file__).resolve()
+        actual_url = _git_or_none(fork, "remote", "get-url", "origin") if record.get("fork_root") else None
         actual = {
-            "fork_url": _public_remote_url(actual_url),
-            "fork_commit": actual_commit,
+            "fork_url": _public_remote_url(actual_url) if actual_url else None,
+            "fork_commit": _git_or_none(fork, "rev-parse", "HEAD") if record.get("fork_root") else None,
             "python_extension_path": str(ext),
             "python_extension_sha256": _sha256_file(ext),
             "engine_sha256": _sha256_file(p),
-            "abi_version": _media_abi_version(fork),
+            "abi_version": _media_abi_version(fork) if record.get("fork_root") else None,
             "neon_functions": _neon_function_count(p),
         }
-    except (OSError, subprocess.CalledProcessError, ImportError, MediaEnginePreflightError) as exc:
-        raise MediaEnginePreflightError(f"路径 E 无法复核 fork 构建记录：{exc}") from exc
-    mismatch = {key: {"record": record.get(key), "actual": actual.get(key)}
-                for key in actual if str(record.get(key)) != str(actual.get(key))}
+    except (OSError, ImportError) as exc:
+        raise MediaEnginePreflightError(f"路径 E 无法复核构建记录：{exc}") from exc
+    mismatch = {key: {"record": record.get(key), "actual": actual.get(key)} for key in actual
+                if record.get(key) is not None and actual.get(key) is not None
+                and str(record.get(key)) != str(actual.get(key))}
     if missing or mismatch:
         raise MediaEnginePreflightError(f"路径 E 构建记录不完整或与当前构建不符：missing={missing} mismatch={mismatch}")
     stamp = verify_media_build_stamp(record, actual)
-    generation = media_engine_generation(fork, actual_commit)
-    if generation != "current" and not allow_legacy:
-        raise MediaEnginePreflightError(
-            f"fork 提交 {actual_commit[:8]} 不是正式基线 {MEDIA_ENGINE_CURRENT_COMMIT[:8]}；对照运行须显式 --allow-legacy-media-engine")
+    actual_commit = actual["fork_commit"]
+    # 引擎代别只决定能否用 decode_threads>1（帧级线程变量）；提交不可得时记 unverified，按默认档运行
+    generation = media_engine_generation(fork, actual_commit, pixel_format) if actual_commit else "unverified"
     threads_env = check_media_decoder_threads(decoder_threads, generation, os.environ.get(MEDIA_DECODER_THREADS_ENV))
+    output_env = check_media_output_format(pixel_format, os.environ.get(MEDIA_OUTPUT_PIXEL_FORMAT_ENV))
     return {"available": True, "api_signature": str(inspect.signature(method)),
             "engine_path": str(p.resolve()), "engine_sha256": actual["engine_sha256"],
             "media_uri": str(media_uri), "media_version": int(ds.version), "build_record": record,
             "build_stamp": stamp, "media_engine_generation": generation,
-            "decoder_threads_env": threads_env}
+            "decoder_threads_env": threads_env, "output_pixel_format_env": output_env,
+            # B / FB：同一引擎源码只差 FFmpeg 源（构建戳记录；旧戳或没有戳即 None）
+            "ffmpeg_variant": (stamp or {}).get("ffmpeg_variant"), "ffmpeg_source": (stamp or {}).get("ffmpeg_source")}
 
 
-def _media_rgb_bytes(frame: Any) -> bytes:
-    """MediaFrame → 紧排 RGB24 字节；E 返回其它像素格式时拒收，不能把 YUV 当 RGB 交付。"""
-    if str(frame.pixel_format).lower() != "rgb24" or len(frame.planes) != 1:
-        raise ValueError(f"E 返回 {frame.pixel_format!r}/{len(frame.planes)} plane，不是 RGB24")
+def _media_pixel_bytes(frame: Any, pixel_format: str = DEFAULT_PIXEL_FORMAT) -> bytes:
+    """MediaFrame → 紧排 pixel_format 字节；E 返回其它像素格式时拒收，不能把 YUV/RGB 当灰度（或反之）交付。"""
+    if str(frame.pixel_format).lower() != pixel_format or len(frame.planes) != 1:
+        raise ValueError(f"E 返回 {frame.pixel_format!r}/{len(frame.planes)} plane，不是 {pixel_format}")
     plane = frame.planes[0]
-    row_bytes, rows, stride = int(frame.width) * 3, int(plane.rows), int(plane.stride)
+    row_bytes = int(frame.width) * pixel_spec(pixel_format)["bytes_per_pixel"]
+    rows, stride = int(plane.rows), int(plane.stride)
     if int(plane.width_bytes) != row_bytes or rows != int(frame.height):
-        raise ValueError("E RGB24 plane 尺寸与 frame 宽高不一致")
+        raise ValueError(f"E {pixel_format} plane 尺寸与 frame 宽高不一致")
     data = memoryview(plane.data)
     if stride == row_bytes:
         return bytes(data[:rows * row_bytes])
@@ -1314,13 +1388,17 @@ def _make_e(cfg: ExecConfig, media: Mapping[str, Any]):
     import daft
     from daft import DataType as T
     out_t = T.struct({"items": T.list(_item_dtype()), "read_calls": T.int64(), "worker_pid": T.int64(),
-                      "decoder_threads_env": T.string()})
+                      "decoder_threads_env": T.string(),
+                      # 分段（微秒，UDF 内各批之和）：定位分组 / 引擎调用（读取规划 + 读取 + 解码 + 目标帧转换，引擎内部
+                      # 不再细分，需诊断导出）/ 取出像素；以及目标帧数与引擎交回的帧数
+                      "seg_locate_group_us": T.int64(), "seg_engine_call_us": T.int64(),
+                      "seg_pixel_unpack_us": T.int64(), "target_frames": T.int64(), "frames_returned": T.int64()})
 
     @daft.cls(**_cls_kwargs(cfg))
     class EngineDecoder:
-        def __init__(self, uri: str, version: int, engine: str):
+        def __init__(self, uri: str, version: int, engine: str, pixel_format: str):
             import lance
-            self.ds, self.engine = lance.dataset(uri, version=version), engine
+            self.ds, self.engine, self.pixel_format = lance.dataset(uri, version=version), engine, pixel_format
             rows = self.ds.to_table(columns=["_ads_row_kind", "_ads_media_id", "_ads_frame_seq_id", "stream_id",
                                              "frame_seq_id"], with_row_id=True).to_pylist()
             self.media_ref = {r["_ads_media_id"]: r["_rowid"] for r in rows if r["_ads_row_kind"] == "media"}
@@ -1333,6 +1411,7 @@ def _make_e(cfg: ExecConfig, media: Mapping[str, Any]):
             out, pid = [], os.getpid()
             env = os.environ.get(MEDIA_DECODER_THREADS_ENV, "")
             for tl in targets.to_pylist():
+                t0 = time.perf_counter_ns()
                 items: list[dict[str, Any] | None] = [None] * len(tl)
                 groups: dict[str, list[tuple[int, int]]] = {}
                 for i, t in enumerate(tl):
@@ -1344,11 +1423,14 @@ def _make_e(cfg: ExecConfig, media: Mapping[str, Any]):
                         items[i] = _item(t, "frame_not_indexed")
                         continue
                     groups.setdefault(ref[0], []).append((i, ref[1]))
-                calls = 0
+                calls = returned = 0
+                t1 = t2 = time.perf_counter_ns()
                 if groups:
                     order = list(groups)
-                    reply = self.ds.read_frames_batch("_ads_media", [(self.media_ref[m], [seq for _, seq in groups[m]])
-                                                                     for m in order], self.engine)
+                    batch = [(self.media_ref[m], [seq for _, seq in groups[m]]) for m in order]
+                    t1 = time.perf_counter_ns()
+                    reply = self.ds.read_frames_batch("_ads_media", batch, self.engine)
+                    t2 = time.perf_counter_ns()
                     calls = 1
                     if len(reply) != len(order) or any(len(f) != len(groups[m]) for m, f in zip(order, reply)):
                         raise MediaEnginePreflightError("read_frames_batch 返回长度与请求的媒体组/目标数不符")
@@ -1358,13 +1440,19 @@ def _make_e(cfg: ExecConfig, media: Mapping[str, Any]):
                             try:
                                 if not isinstance(frame, MediaFrame):
                                     raise ValueError("非 MediaFrame")
-                                items[i] = _item_from_rgb(t, frame.width, frame.height, _media_rgb_bytes(frame))
+                                returned += 1
+                                items[i] = _item_from_rgb(t, frame.width, frame.height,
+                                                          _media_pixel_bytes(frame, self.pixel_format))
                             except Exception:  # 单目标失败可观测，不炸整批
                                 items[i] = _item(t, "decode_error")
-                out.append({"items": items, "read_calls": calls, "worker_pid": pid, "decoder_threads_env": env})
+                t3 = time.perf_counter_ns()
+                out.append({"items": items, "read_calls": calls, "worker_pid": pid, "decoder_threads_env": env,
+                            "seg_locate_group_us": (t1 - t0) // 1000, "seg_engine_call_us": (t2 - t1) // 1000,
+                            "seg_pixel_unpack_us": (t3 - t2) // 1000 if groups else 0,
+                            "target_frames": sum(1 for t in tl if t["status"] == "ok"), "frames_returned": returned})
             return out
 
-    return EngineDecoder(str(media["uri"]), int(media["version"]), str(media["engine_path"]))
+    return EngineDecoder(str(media["uri"]), int(media["version"]), str(media["engine_path"]), cfg.pixel_format)
 
 
 def _e_query(frames_uri: str | Path, blob_uri: str | Path, requests: list[dict[str, Any]], cfg: ExecConfig,
@@ -1427,7 +1515,7 @@ def placement_check(exec_config: Mapping[str, Any] | None, path_metrics: Mapping
     ex = dict(exec_config or {})
     driver = ex.get("driver_pid")
     try:    # 期望位置从配置字段重新推出，不信任运行自报的 expected_udf_in_driver
-        want_in = expected_udf_in_driver(ExecConfig(**{k: ex[k] for k in ExecConfig.__dataclass_fields__}))
+        want_in = expected_udf_in_driver(ExecConfig(**{k: ex[k] for k in ExecConfig.__dataclass_fields__ if k in ex}))
     except (KeyError, TypeError):
         want_in = None
     per_path: dict[str, Any] = {}
@@ -1556,12 +1644,18 @@ def run_ad_video_gop_dataloader(frames_uri: str | Path, streams_uri: str | Path,
     """
     from runner.ad_video_oracle import IndependentOracle
 
+    from dataclasses import replace
     cfg = exec_config or ExecConfig()
+    expected = _normalise_ingest_result(ingest_result).get("frozen_output") or {}
+    # 输出像素格式只认入湖结果；调用方显式给了不同的格式即拒绝，避免灰度码流按 RGB 交付（或反之）
+    ingest_format = expected.get("output_pixel_format", DEFAULT_PIXEL_FORMAT)
+    if cfg.pixel_format not in (DEFAULT_PIXEL_FORMAT, ingest_format):
+        raise ValueError(f"ExecConfig.pixel_format={cfg.pixel_format} 与入湖输出格式 {ingest_format} 不一致")
+    cfg = replace(cfg, pixel_format=ingest_format)
     cfg.validate()
     if rounds < 1 or warmup < 0:
         raise ValueError("rounds ≥ 1, warmup ≥ 0")
     exec_facts = _exec_facts(cfg)
-    expected = _normalise_ingest_result(ingest_result).get("frozen_output") or {}
     root = Path(stream_root) if stream_root is not None else default_stream_root(streams_uri)
     freeze = verify_frozen_input(frames_uri, streams_uri, expected, root)
     requested = normalise_requests(request_rows if request_rows is not None
@@ -1579,7 +1673,8 @@ def run_ad_video_gop_dataloader(frames_uri: str | Path, streams_uri: str | Path,
     # 开跑前全量过一遍独立参照（计时外）
     from runner.ad_video_common import parse_tensor_size
     oracle = IndependentOracle(frames_uri, streams_uri, requested, root,
-                               output_size=parse_tensor_size(cfg.worker_tensor_size) if cfg.worker_tensor_size else None)
+                               output_size=parse_tensor_size(cfg.worker_tensor_size) if cfg.worker_tensor_size else None,
+                               pixel_format=cfg.pixel_format)
     oracle.decode()
     if oracle.problems:
         raise ValueError(f"请求清单或输入未通过 oracle 预检：{oracle.problems[:5]}")
@@ -1596,7 +1691,8 @@ def run_ad_video_gop_dataloader(frames_uri: str | Path, streams_uri: str | Path,
             raise MediaEnginePreflightError("路径 E 需要 --media-uri、--media-engine-path 和 --media-build-record")
         media_preflight = media_engine_preflight(media_uri, media_engine_path, media_build_record,
                                                  decoder_threads=cfg.decode_threads,
-                                                 allow_legacy=allow_legacy_media_engine)
+                                                 allow_legacy=allow_legacy_media_engine,
+                                                 pixel_format=cfg.pixel_format)
         media_ctx = {"uri": str(media_uri), "version": media_preflight["media_version"],
                      "engine_path": media_preflight["engine_path"]}
     windows = _windows(requested, cfg.batches_per_query)
@@ -1611,16 +1707,21 @@ def run_ad_video_gop_dataloader(frames_uri: str | Path, streams_uri: str | Path,
     tensor_pid_sets: dict[str, set[int]] = defaultdict(set)
     pid_sets: dict[str, set[int]] = defaultdict(set)
     env_sets: dict[str, set[str]] = defaultdict(set)
+    round_records: dict[str, list[dict[str, Any]]] = defaultdict(list)   # 每个计时轮：墙钟、分段累计、计数、整机负载
+    from runner.ad_video_common import MachineLoad
     schedule = [("warmup", i) for i in range(warmup)] + [("timed", i) for i in range(rounds)]
     for kind, idx in schedule:
         order = tensor_paths if idx % 2 == 0 else list(reversed(tensor_paths))   # 各轮交替先后
         for path in order:
             rows_all: list[dict[str, Any]] = []
             stats_all: dict[str, int] = defaultdict(int)
+            load = MachineLoad().start() if kind == "timed" else None
+            round_wall = 0.0
             for w_idx, wreqs in enumerate(windows):
                 t0 = time.perf_counter()
                 win = _run_window(path, frames_uri, binding["uri"], wreqs, cfg, media_ctx)
                 wall = time.perf_counter() - t0
+                round_wall += wall
                 # ---- 停表 ----
                 tbl = win.pop("_arrow")
                 n_batches = len(win["tensors"])
@@ -1644,9 +1745,9 @@ def run_ad_video_gop_dataloader(frames_uri: str | Path, streams_uri: str | Path,
                                         "assembled_in": "daft_udf" if win.get("worker_tensor") else "driver",
                                         "runner": cfg.runner}
                         if win.get("worker_tensor"):
-                            from runner.ad_video_common import RESIZE_RULE, resize_identity
+                            from runner.ad_video_common import resize_identity, resize_rule
                             tensor_facts.update({
-                                "worker_tensor_size": cfg.worker_tensor_size, "resize_rule": RESIZE_RULE,
+                                "worker_tensor_size": cfg.worker_tensor_size, "resize_rule": resize_rule(cfg.pixel_format),
                                 "resize_identity": resize_identity(),
                                 "source_sizes": sorted({f"{m['width']}x{m['height']}" for m in win["meta"]
                                                         if m["status"] == "ok"}),
@@ -1666,6 +1767,11 @@ def run_ad_video_gop_dataloader(frames_uri: str | Path, streams_uri: str | Path,
                         stats_all[k] += int(v)
                 rows_all += rows
                 del win, pixels, tbl
+            if load is not None:
+                round_records[path].append({"round": idx, "windows_wall_s": round(round_wall, 6),
+                                        "machine_load": load.stop(),
+                                        "segments_us": {k: v for k, v in stats_all.items() if k.startswith("seg_")},
+                                        "counts": {k: v for k, v in stats_all.items() if not k.startswith("seg_")}})
             sha = {(r["batch_id"], int(r["slot"])): r["rgb_sha256"] for r in rows_all}
             if kind == "timed" and idx == 0:
                 first_rows[path], first_sha[path], first_stats[path] = rows_all, sha, dict(stats_all)
@@ -1709,12 +1815,14 @@ def run_ad_video_gop_dataloader(frames_uri: str | Path, streams_uri: str | Path,
                                   "driver_arrow_view_s_total": round(v_s, 6)} if worker_mode else
                                  {"daft_fgh_s_total": round(fgh, 6), "i_assemble_s_total": round(i_s, 6),
                                   "i_assemble_share": round(i_s / sum(walls), 4) if sum(walls) else None}),
-                              "windows": timing[path]}
+                              "windows": timing[path],
+                              # 逐轮：窗口墙钟之和、UDF 内分段累计（微秒，各 worker 之和，不与墙钟相加）、计数、整机负载
+                              "per_round": round_records[path]}
         if path == "e":
             path_metrics[path]["decoder_threads_env_seen"] = sorted(env_sets[path])
             path_metrics[path]["media_engine"] = {k: media_preflight[k] for k in (
                 "engine_path", "engine_sha256", "media_uri", "media_version", "media_engine_generation",
-                "decoder_threads_env", "api_signature")}
+                "decoder_threads_env", "api_signature", "output_pixel_format_env", "ffmpeg_variant", "ffmpeg_source")}
     run_facts = {"paths": list(chosen), "path_metrics": path_metrics, "rounds_consistent": rounds_consistent,
                  "timing_boundary": timing_boundary_for(exec_facts), "exec_config": exec_facts}
     gates = dataloader_gates(out, frames_uri, streams_uri, expected, run_facts, oracle=oracle, stream_root=root)
@@ -1725,8 +1833,9 @@ def run_ad_video_gop_dataloader(frames_uri: str | Path, streams_uri: str | Path,
     import lance
     outputs = {name: str(out / f"{name}.lance") for name in ("ad_video_requests", "ad_video_target_results", "ad_video_oracle", "ad_video_read_ranges")}
     media_generation = media_preflight["media_engine_generation"] if media_preflight is not None else None
-    # 旧版引擎（legacy）结果只作对照，不得作为当前版本的正式结果
-    formal = bool(gates["all_ok"] and freeze["verified"] and media_generation in (None, "current"))
+    # 引擎代别（current / legacy / unverified）只记录，不影响结果是否有效（用户 2026-11-25 裁定：来源核验不拦截）；
+    # 代别只约束 decode_threads>1（check_media_decoder_threads）
+    formal = bool(gates["all_ok"] and freeze["verified"])
     psnr_values = [r["psnr_db"] for r in result_rows if r.get("psnr_db") is not None]
     psnr_min = min(psnr_values) if psnr_values else None
     run_result = {"status": "ok", "formal": formal,
@@ -1747,7 +1856,7 @@ def run_ad_video_gop_dataloader(frames_uri: str | Path, streams_uri: str | Path,
                   "request_manifest": str(out / "ad_video_requests.jsonl"),
                   "exec_config": exec_facts, "media_engine_generation": media_generation,
                   "rounds": rounds, "warmup": warmup,
-                  "timing_boundary": timing_boundary_for(exec_facts), "tensor_spec": {**TENSOR_SPEC, **tensor_facts},
+                  "timing_boundary": timing_boundary_for(exec_facts), "tensor_spec": {**tensor_spec_for(cfg.pixel_format), **tensor_facts},
                   "path_metrics": path_metrics, "rounds_consistent": rounds_consistent,
                   "psnr_db_min": "inf" if psnr_min == math.inf else psnr_min,   # 诊断；inf = 全部逐字节相同
                   "formal_perf": False,

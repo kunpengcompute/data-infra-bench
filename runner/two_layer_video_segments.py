@@ -652,12 +652,48 @@ def run_video_object_chain(src_path: Any, object_steps: list[dict[str, Any]], *,
     return {"status": "ok", "path": cur}
 
 
+OBJECT_ORDERS = ("input", "largest_first")
+
+
+def _video_decode_cost(path: str) -> float:
+    """Scheduling estimate of re-encode work: frames x width x height from container metadata.
+
+    Frames fall back to duration x average frame rate; unreadable inputs cost 0 (dispatched last,
+    and the object chain still reports their failure as usual).
+    """
+    import subprocess
+    from ops._ffmpeg_utils import find_ffprobe
+    try:
+        out = subprocess.run([find_ffprobe(), "-v", "error", "-select_streams", "v:0", "-show_entries",
+                              "stream=width,height,nb_frames,avg_frame_rate:format=duration", "-of", "json", path],
+                             capture_output=True, text=True, timeout=60)
+        info = json.loads(out.stdout or "{}")
+        st = (info.get("streams") or [{}])[0]
+        w, h = int(st.get("width") or 0), int(st.get("height") or 0)
+        frames = int(st.get("nb_frames") or 0)
+        if frames <= 0:
+            num, _, den = str(st.get("avg_frame_rate") or "0/1").partition("/")
+            fps = float(num) / float(den or 1) if float(den or 1) else 0.0
+            frames = int(float((info.get("format") or {}).get("duration") or 0) * fps)
+        return float(frames * w * h)
+    except Exception:  # noqa: BLE001 - an estimate only; never changes what is processed
+        return 0.0
+
+
+def _video_decode_costs(paths: list[str]) -> list[float]:
+    workers = max(1, min(len(paths), len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 1))
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        return list(pool.map(_video_decode_cost, paths))
+
+
 def run_video_object_stage(
     objects_uri: str,
     pipeline: list[dict[str, Any]],
     *,
     video_field: str = "file_path",
     object_partitions: int | None = None,
+    object_order: str = "input",
 ) -> tuple[list[dict[str, Any]], float, int, VideoSegmentStages, dict[str, Any]]:
     """video 对象层执行：读 media_objects → 跑对象层归一/过滤（不含 split）→ 物化存活对象。
 
@@ -672,8 +708,19 @@ def run_video_object_stage(
                                         validate_object_partitions)
 
     validate_object_partitions(object_partitions)  # 负值 loud-fail,早于 read
+    if object_order not in OBJECT_ORDERS:
+        raise ValueError(f"object_order must be one of {OBJECT_ORDERS}, got {object_order!r}")
     obj_df = daft.read_lance(objects_uri)
     rows_in = obj_df.count_rows()
+    if object_order == "largest_first":
+        # Scheduling only: start the most expensive sources first so a long video does not become the
+        # single-core tail; the original row order is restored after the object stage.
+        obj_rows = obj_df.to_pylist()
+        costs = _video_decode_costs([str(r.get(video_field) or "") for r in obj_rows])
+        for i, r in enumerate(obj_rows):
+            r["_input_order"] = i
+        order = sorted(range(len(obj_rows)), key=lambda i: (-costs[i], i))
+        obj_df = daft.from_pylist([obj_rows[i] for i in order])
     # 对象层分区并行(设计裁定 2026-07-25 立项):对象算子跨 Ray worker 并行,消 object_stage 串行地板。
     # 显式 object_partitions 恒优先;否则 apply 授权用标定 N=min(对象数,cpu),apply 关 → 串行基线。
     # Ray 下生效,native no-op;仅分区,不碰 ffprobe/ffmpeg spawn 与转码逻辑(后续单独步)。
@@ -694,6 +741,10 @@ def run_video_object_stage(
             return json.dumps(run_video_object_chain(src, _steps, official_media_ops=False))
 
         rows = obj_df.with_column("_vc", _obj_chain_udf(col(video_field))).to_pylist()
+        if object_order == "largest_first":
+            rows.sort(key=lambda r: r["_input_order"])
+            for r in rows:
+                r.pop("_input_order")
         survivors, failures, n_filtered = [], [], 0
         for r in rows:
             res = json.loads(r.pop("_vc"))
@@ -718,7 +769,11 @@ def run_video_object_stage(
             print(f"[video-object-stage] {len(failures)}/{len(rows)} 片失败已隔离(不炸批): "
                   f"{obj_parallel['object_stage_failures']['breakdown']}")
     else:
-        survivors = [{**r, "file_path": r.get(video_field)} for r in obj_df.to_pylist()]
+        plain = obj_df.to_pylist()
+        if object_order == "largest_first":
+            plain.sort(key=lambda r: r.pop("_input_order"))
+        survivors = [{**r, "file_path": r.get(video_field)} for r in plain]
+    obj_parallel = {**obj_parallel, "object_order": object_order}
     object_stage_s = time.perf_counter() - t0
     return survivors, object_stage_s, rows_in, stages, obj_parallel
 
@@ -857,6 +912,7 @@ def run_two_layer_video_segments(
     frames_out: str | None = None,
     failures_out: str | None = None,
     frame_partitions: int | None = None,
+    object_order: str = "input",
 ) -> dict[str, Any]:
     """video_segments 两层 staged 执行：object → segment fanout（物理切片）→ frame（代表帧派生）。
 
@@ -867,7 +923,8 @@ def run_two_layer_video_segments(
     per_parent_counts / segments_uri / seg_spec / frame_ops_deferred / daft_parallel。
     """
     survivors, object_stage_s, rows_in, stages, obj_parallel = run_video_object_stage(
-        objects_uri, pipeline, video_field=video_field, object_partitions=object_partitions)
+        objects_uri, pipeline, video_field=video_field, object_partitions=object_partitions,
+        object_order=object_order)
 
     if seg_spec is None:
         seg_spec = segment_spec_from_pipeline(stages.fanout_steps)

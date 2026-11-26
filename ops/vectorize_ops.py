@@ -284,7 +284,9 @@ def resolve_vector_fn(dj_ops: str, params: dict | None):
     model_name = p.get("model_name", DEFAULT_BGE_MODEL)
     if dj_ops in _REAL_TEXT_VECTOR_OPS:
         return lambda s: dj_bge_vectorize_vec(s, dim=dim, model_name=model_name)
-    return lambda s: _stub_vector(s, dim)  # 非 core GPU 向量占位（image_clip 等）
+    from ops.mock_provenance import mock_input_id
+    # 非 core GPU 向量占位（image_clip 等）：输入 ID 与机器无关（数据根相对路径 / 内容哈希）
+    return lambda s: _stub_vector(mock_input_id(s), dim)
 
 
 # 支持 emit_vector 的 dj_ops（其余 vectorize 变体后续在此扩展）

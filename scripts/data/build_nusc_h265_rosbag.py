@@ -4,6 +4,8 @@
 公开数据里没有车端录制的 H.265 rosbag，所以用 nuScenes 真实相机图像重编码、打包，作为 nuscenes 档输入：
   1. 每个 scene、每路相机沿 sample_data 时间顺序取全部帧（关键帧 + sweeps，约 12 Hz）；
   2. libx265 编码，参数取 configs/ad_video_tiers.json 的 encoder（5 帧封闭 GOP、无 B 帧、Annex-B、关键帧重复参数集）；
+     --video-profile gray12le 时取 video_profiles.gray12le.encoder：原图亮度转 12-bit 单色（full range）后编 Main 12 4:0:0，
+     由 PyAV 自带的 libx265 编码（系统 ffmpeg 的 libx265 只有 8-bit）；清单记 video_profile，入湖与取帧据此选输出格式；
   3. 按帧切成 access unit，每个 scene 写一个 ROS1 bag：每路相机一个 topic，
      消息 foxglove_msgs/CompressedVideo（format=h265，一条消息一帧），timestamp = sample_data.timestamp；
   4. 产物与清单：<out>/<tier>/bags/<scene>.bag、<out>/<tier>/streams/<scene>/<CAM>.hevc（编码器原始输出，入湖门禁
@@ -63,9 +65,44 @@ def scope_camera_frames(tables_dir: Path, scene_tokens: list[str], cameras: tupl
     return out
 
 
+def _encode_pyav(job: dict) -> dict:
+    """一条流：JPEG 逐张解码 → libswscale 转 encoder.pix_fmt（full range）→ PyAV libx265 → Annex-B 裸流。
+
+    x265 参数里的 pools=none:frame-threads=1 让编码单线程、同机可复现；并行只在流之间（每条流一个任务）。
+    """
+    from fractions import Fraction
+
+    import av
+    enc = job["encoder"]
+    out = Path(job["out"])
+    out.parent.mkdir(parents=True, exist_ok=True)
+    ctx = None
+    with out.open("wb") as fh:
+        for i, f in enumerate(job["files"]):
+            with av.open(f) as container:
+                src = next(container.decode(video=0))
+            frame = src.reformat(format=enc["pix_fmt"], dst_color_range="JPEG")
+            if ctx is None:
+                ctx = av.CodecContext.create(enc["codec"], "w")
+                ctx.width, ctx.height, ctx.pix_fmt = frame.width, frame.height, enc["pix_fmt"]
+                ctx.time_base, ctx.framerate = Fraction(1, enc["framerate"]), Fraction(enc["framerate"], 1)
+                ctx.options = {"preset": enc["preset"], "x265-params": enc["x265_params"] + ":range=full:log-level=error"}
+            elif (frame.width, frame.height) != (ctx.width, ctx.height):
+                raise ValueError(f"{out}: 第 {i} 帧尺寸 {frame.width}x{frame.height} 与首帧 {ctx.width}x{ctx.height} 不同")
+            frame.pts = i
+            for packet in ctx.encode(frame):
+                fh.write(bytes(packet))
+        if ctx is not None:
+            for packet in ctx.encode(None):
+                fh.write(bytes(packet))
+    return {"out": str(out), "bytes": out.stat().st_size, "sha256": sha256_file(out)}
+
+
 def _encode(job: dict) -> dict:
     """一条流：JPEG 顺序喂给 ffmpeg/libx265，产出 Annex-B 裸流。"""
     enc = job["encoder"]
+    if enc.get("backend") == "pyav":
+        return _encode_pyav(job)
     out = Path(job["out"])
     out.parent.mkdir(parents=True, exist_ok=True)
     cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
@@ -128,7 +165,13 @@ def write_bag(path: Path, streams: dict[str, tuple[list[dict], list[bytes]]]) ->
     return counts
 
 
-def _tool_versions() -> dict[str, str]:
+def _tool_versions(encoder: dict | None = None) -> dict[str, str]:
+    if (encoder or {}).get("backend") == "pyav":
+        import av
+        import rosbags
+        return {"pyav": av.__version__, "libavcodec": ".".join(map(str, av.library_versions.get("libavcodec", ()))),
+                "libswscale": ".".join(map(str, av.library_versions.get("libswscale", ()))),
+                "x265": "PyAV 自带 libx265", "rosbags": getattr(rosbags, "__version__", "unknown")}
     ff = subprocess.run(["ffmpeg", "-hide_banner", "-version"], capture_output=True, text=True).stdout.splitlines()[0]
     probe = subprocess.run(["ffmpeg", "-hide_banner", "-f", "lavfi", "-i", "nullsrc=s=64x64:d=0.1", "-c:v", "libx265",
                             "-f", "null", "-"], capture_output=True, text=True).stderr
@@ -164,9 +207,9 @@ def encode_jobs(jobs, workers, *, use_ray=False, ray_num_cpus=None):
 
 
 def build(tables_dir: Path, nusc_root: Path, tier_name: str, out_root: Path, workers: int,
-          tiers_cfg: Path = TIERS_CFG, *, use_ray=False, ray_num_cpus=None) -> dict:
+          tiers_cfg: Path = TIERS_CFG, *, use_ray=False, ray_num_cpus=None, video_profile: str = "rgb24") -> dict:
     from runner.ad_hardcase import resolve_scene_tokens
-    tier = load_video_tier(tiers_cfg, tier_name, tables_dir.name)
+    tier = load_video_tier(tiers_cfg, tier_name, tables_dir.name, profile=video_profile)
     enc, cams = tier["encoder"], tier["cameras"]
     scene_tokens = resolve_scene_tokens(tables_dir, tier["names"])
     name_of = dict(zip(scene_tokens, tier["names"]))
@@ -206,7 +249,9 @@ def build(tables_dir: Path, nusc_root: Path, tier_name: str, out_root: Path, wor
     tables_manifest = json.loads((tables_dir / "_manifest.json").read_text(encoding="utf-8"))
     manifest = {
         "tier": tier_name, "source_version": tables_dir.name, "tables_fingerprint": tables_manifest.get("fingerprint"),
-        "names_sha256": tier["names_sha256"], "encoder": enc, "tools": _tool_versions(),
+        "names_sha256": tier["names_sha256"], "encoder": enc, "tools": _tool_versions(enc),
+        # rgb24 档不写此键，旧清单与新清单逐字节同形；缺省即 rgb24
+        **({"video_profile": video_profile} if video_profile != "rgb24" else {}),
         "bag": {"msgtype": MSGTYPE, "msgdef": MSGDEF_ROS1, "clock_domain": "msg_stamp"},
         "bags": bags, "streams": streams_meta, "bag_rollup_sha256": bag_rollup(bags),
         "n_frames": sum(s["n_frames"] for s in streams_meta),
@@ -217,14 +262,15 @@ def build(tables_dir: Path, nusc_root: Path, tier_name: str, out_root: Path, wor
     return manifest
 
 
-def freeze(tier_name: str, rollup: str, tiers_cfg: Path = TIERS_CFG) -> str:
+def freeze(tier_name: str, rollup: str, tiers_cfg: Path = TIERS_CFG, video_profile: str = "rgb24") -> str:
     cfg = json.loads(tiers_cfg.read_text(encoding="utf-8"))
-    cur = cfg["tiers"][tier_name].get("bag_rollup_sha256")
+    slot = cfg["tiers"][tier_name] if video_profile == "rgb24" else cfg["tiers"][tier_name]["profiles"][video_profile]
+    cur = slot.get("bag_rollup_sha256")
     if cur and cur != rollup:
         raise SystemExit(f"{tiers_cfg} 分档 {tier_name} 已冻结 rollup={cur[:16]}…，本次生成={rollup[:16]}… 不一致；"
                          f"不覆盖已冻结输入（换机重编码字节不同属预期，正式输入应拷贝已冻结的 bag）")
     if not cur:
-        cfg["tiers"][tier_name]["bag_rollup_sha256"] = rollup
+        slot["bag_rollup_sha256"] = rollup
         tiers_cfg.write_text(json.dumps(cfg, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
         return "frozen"
     return "unchanged"
@@ -239,6 +285,8 @@ def main() -> int:
     ap.add_argument("--workers", type=int, default=min(8, os.cpu_count() or 1))
     ap.add_argument("--use-ray", action="store_true", help="schedule encoding jobs with Ray instead of the legacy process pool")
     ap.add_argument("--ray-num-cpus", type=int, default=None)
+    ap.add_argument("--video-profile", default="rgb24", choices=("rgb24", "gray12le"),
+                    help="视频处理设置档（configs/ad_video_tiers.json video_profiles）；gray12le = 12-bit 单色 H.265")
     ap.add_argument("--freeze", action="store_true", help="把 bag rollup 写入 configs/ad_video_tiers.json（已冻结则只核对）")
     ap.add_argument("--freeze-existing", action="store_true",
                     help="不重新生成：按已有 bag_manifest 逐文件复核 sha 后冻结 rollup（冻结的就是磁盘上这批 bag）")
@@ -257,15 +305,15 @@ def main() -> int:
         if rollup != man["bag_rollup_sha256"]:
             raise SystemExit("bag_manifest 的 rollup 与逐项重算不符，拒绝冻结")
         print(f"[build_nusc_h265_rosbag] tier={args.tier} verified {len(man['bags'])} bags "
-              f"rollup={rollup[:16]} freeze={freeze(args.tier, rollup)}")
+              f"rollup={rollup[:16]} freeze={freeze(args.tier, rollup, video_profile=man.get('video_profile', 'rgb24'))}")
         return 0
     m = build(tables_dir, nusc_root, args.tier, out_root, args.workers,
-              use_ray=args.use_ray, ray_num_cpus=args.ray_num_cpus)
+              use_ray=args.use_ray, ray_num_cpus=args.ray_num_cpus, video_profile=args.video_profile)
     msg = f"[build_nusc_h265_rosbag] tier={args.tier} bags={len(m['bags'])} streams={len(m['streams'])} " \
           f"frames={m['n_frames']} key={m['n_key_frames']} rollup={m['bag_rollup_sha256'][:16]} " \
           f"encode={m['encode_seconds']}s -> {out_root / args.tier}"
     if args.freeze:
-        msg += f" freeze={freeze(args.tier, m['bag_rollup_sha256'])}"
+        msg += f" freeze={freeze(args.tier, m['bag_rollup_sha256'], video_profile=args.video_profile)}"
     print(msg)
     return 0
 

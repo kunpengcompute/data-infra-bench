@@ -63,10 +63,24 @@ def _names_sha256(names: list[str]) -> str:
     return hashlib.sha256("\n".join(names).encode()).hexdigest()
 
 
-def load_video_tier(cfg_path: str | Path, tier: str, version: str = "v1.0-trainval") -> dict[str, Any]:
-    """tier → {tier, names, names_sha256, bag_rollup_sha256, encoder, cameras}；清单被改动即拒绝。"""
+def video_profile_spec(cfg: dict[str, Any], profile: str) -> dict[str, Any]:
+    """视频处理设置档 → {encoder, output_pixel_format}；rgb24 用顶层 encoder（既有主线）。"""
+    if profile == DEFAULT_PIXEL_FORMAT:
+        return {"encoder": cfg["encoder"], "output_pixel_format": DEFAULT_PIXEL_FORMAT}
+    spec = (cfg.get("video_profiles") or {}).get(profile)
+    if not isinstance(spec, dict) or not isinstance(spec.get("encoder"), dict):
+        raise ValueError(f"视频处理设置档 {profile!r} 未在 video_profiles 中定义")
+    pixel_spec(spec["output_pixel_format"])
+    return {"encoder": spec["encoder"], "output_pixel_format": spec["output_pixel_format"]}
+
+
+def load_video_tier(cfg_path: str | Path, tier: str, version: str = "v1.0-trainval",
+                    profile: str = "rgb24") -> dict[str, Any]:
+    """tier → {tier, names, names_sha256, bag_rollup_sha256, encoder, cameras, video_profile, output_pixel_format}；
+    清单被改动即拒绝。非 rgb24 档的冻结 rollup 取分档下 profiles.<档>，两档 bag 不混用。"""
     cfg_path = Path(cfg_path)
     cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+    vp = video_profile_spec(cfg, profile)
     tiers = cfg.get("tiers") or {}
     if tier not in tiers:
         raise ValueError(f"{cfg_path} 没有分档 {tier!r}（已有：{sorted(tiers)}）；正式范围只能取已提交清单")
@@ -81,9 +95,11 @@ def load_video_tier(cfg_path: str | Path, tier: str, version: str = "v1.0-trainv
         src = cfg_path.parent / Path(cfg["scene_source"]).name
         ht = load_tier(src, version, t["from_scene_tier"])
         names, names_sha = ht["names"], ht["names_sha256"]
-    return {"tier": tier, "names": names, "names_sha256": names_sha,
-            "bag_rollup_sha256": t.get("bag_rollup_sha256"),
-            "encoder": cfg["encoder"], "cameras": tuple(cfg["cameras"])}
+    frozen = t.get("bag_rollup_sha256") if profile == DEFAULT_PIXEL_FORMAT else \
+        ((t.get("profiles") or {}).get(profile) or {}).get("bag_rollup_sha256")
+    return {"tier": tier, "names": names, "names_sha256": names_sha, "bag_rollup_sha256": frozen,
+            "encoder": vp["encoder"], "cameras": tuple(cfg["cameras"]), "video_profile": profile,
+            "output_pixel_format": vp["output_pixel_format"]}
 
 
 # ---------------------------------------------------------------- 冻结
@@ -255,33 +271,155 @@ def resize_identity() -> dict[str, Any]:
             "libavutil": ".".join(str(x) for x in av.library_versions.get("libavutil", ()))}
 
 
+# ---------------------------------------------------------------- 像素格式（视频处理设置）
+# rgb24：既有主线（yuv420p 8-bit H.265 → RGB24，uint8 [.., H, W, 3]）。
+# gray12le：灰度设置（12-bit 单色 H.265 → GRAY12LE，每像素一个小端 uint16，取值 0–4095，[.., H, W]，无通道轴）。
+# 由构建段选定的 video_profile 决定，写进 bag 清单与入湖结果，下游各路线、oracle 与张量组装都从入湖结果取，不单独配置。
+PIXEL_FORMATS: dict[str, dict[str, Any]] = {
+    "rgb24": {"dtype": "uint8", "pixel_shape": (3,), "bytes_per_pixel": 3, "value_range": (0, 255),
+              "layout_suffix": "height,width,channel", "color": "RGB24"},
+    "gray12le": {"dtype": "<u2", "pixel_shape": (), "bytes_per_pixel": 2, "value_range": (0, 4095),
+                 "layout_suffix": "height,width", "color": "GRAY12LE"},
+}
+DEFAULT_PIXEL_FORMAT = "rgb24"
+
+
+def pixel_spec(pixel_format: str) -> dict[str, Any]:
+    if pixel_format not in PIXEL_FORMATS:
+        raise ValueError(f"不支持的像素格式 {pixel_format!r}（可选 {sorted(PIXEL_FORMATS)}）")
+    return PIXEL_FORMATS[pixel_format]
+
+
+def frame_pixels(frame: Any, pixel_format: str = DEFAULT_PIXEL_FORMAT) -> bytes:
+    """PyAV 解码帧 → 紧排像素字节（libswscale 转换；源已是目标格式时 swscale 走拷贝路径）。"""
+    import numpy as np
+    spec = pixel_spec(pixel_format)
+    return np.ascontiguousarray(frame.to_ndarray(format=pixel_format), dtype=spec["dtype"]).tobytes()
+
+
+def pixel_array(buf: Any, height: int, width: int, pixel_format: str = DEFAULT_PIXEL_FORMAT) -> Any:
+    """紧排像素字节 → 单帧视图：rgb24 为 uint8 [H, W, 3]，gray12le 为小端 uint16 [H, W]。"""
+    import numpy as np
+    spec = pixel_spec(pixel_format)
+    return np.frombuffer(buf, dtype=spec["dtype"]).reshape(int(height), int(width), *spec["pixel_shape"])
+
+
+def resize_rule(pixel_format: str = DEFAULT_PIXEL_FORMAT) -> str:
+    if pixel_format == DEFAULT_PIXEL_FORMAT:
+        return RESIZE_RULE
+    pixel_spec(pixel_format)
+    return (f"libswscale BILINEAR，{pixel_format.upper()} → {pixel_format.upper()}：av.VideoFrame.from_ndarray(pixels, "
+            f"'{pixel_format}').reformat(width, height, format='{pixel_format}', interpolation='BILINEAR', threads=1)；"
+            "直接缩放到目标宽高")
+
+
+def _resize(reformat: Any, arr: Any, width: int, height: int, pixel_format: str) -> Any:
+    import av
+    import numpy as np
+    spec = pixel_spec(pixel_format)
+    a = np.ascontiguousarray(arr, dtype=spec["dtype"])
+    if (a.shape[1], a.shape[0]) == (width, height):
+        return a.copy()
+    frame = av.VideoFrame.from_ndarray(a, format=pixel_format)
+    out = reformat(frame, width=width, height=height, format=pixel_format, interpolation=RESIZE_INTERPOLATION,
+                   threads=1)
+    # 独立存储，下次调用不会覆盖
+    return np.array(out.to_ndarray(), dtype=spec["dtype"], copy=True).reshape(height, width, *spec["pixel_shape"])
+
+
 class SharedResizer:
     """复用 VideoReformatter 上下文的公共缩放（显式 threads=1）。不缓存任何帧或结果；每次返回独立存储的数组。"""
 
-    def __init__(self) -> None:
+    def __init__(self, pixel_format: str = DEFAULT_PIXEL_FORMAT) -> None:
+        self.pixel_format = pixel_format
+        pixel_spec(pixel_format)
         self._reformatter = None
 
     def __call__(self, arr: Any, width: int, height: int) -> Any:
         import av
-        import numpy as np
-        a = np.ascontiguousarray(arr, dtype=np.uint8)
-        if (a.shape[1], a.shape[0]) == (width, height):
-            return a.copy()
         if self._reformatter is None:
             self._reformatter = av.video.reformatter.VideoReformatter()
-        frame = av.VideoFrame.from_ndarray(a, format="rgb24")
-        out = self._reformatter.reformat(frame, width=width, height=height, format="rgb24",
-                                         interpolation=RESIZE_INTERPOLATION, threads=1)
-        return np.array(out.to_ndarray(), dtype=np.uint8, copy=True)   # 独立存储，下次调用不会覆盖
+        return _resize(self._reformatter.reformat, arr, width, height, self.pixel_format)
+
+
+def resize_pixels(arr: Any, width: int, height: int, pixel_format: str = DEFAULT_PIXEL_FORMAT) -> Any:
+    """单帧 [H, W, ...] → [height, width, ...]，规则见 resize_rule（每次新建上下文；worker 内用 SharedResizer 复用）。"""
+    return _resize(lambda frame, **kw: frame.reformat(**kw), arr, width, height, pixel_format)
 
 
 def resize_rgb(arr: Any, width: int, height: int) -> Any:
-    """uint8 [H, W, 3] → uint8 [height, width, 3]，规则见 RESIZE_RULE（每次新建上下文；worker 内用 SharedResizer 复用）。"""
-    import av
-    import numpy as np
-    a = np.ascontiguousarray(arr, dtype=np.uint8)
-    if (a.shape[1], a.shape[0]) == (width, height):
-        return a.copy()
-    frame = av.VideoFrame.from_ndarray(a, format="rgb24")
-    out = frame.reformat(width=width, height=height, format="rgb24", interpolation=RESIZE_INTERPOLATION, threads=1)
-    return np.array(out.to_ndarray(), dtype=np.uint8, copy=True)
+    """uint8 [H, W, 3] → uint8 [height, width, 3]，规则见 RESIZE_RULE。"""
+    return resize_pixels(arr, width, height, "rgb24")
+
+
+# ---------------------------------------------------------------- 整机负载（计时轮内后台采样）
+class MachineLoad:
+    """一个计时轮的整机负载：/proc/stat 忙碌核秒（只计本进程可调度的 CPU；不绑核即整机）与 /proc/meminfo 已用内存峰值。
+
+    Ray worker 不是 driver 的子进程，进程树求和会漏算，所以按 CPU 计数。后台线程按 interval_s 采样，只读 /proc，
+    不改调度；忙碌 = 总 tick − idle − iowait。内部并行累计时间与本结果都不与墙钟相加。
+    """
+
+    def __init__(self, interval_s: float = 0.5) -> None:
+        import os
+        import threading
+        self.interval = float(interval_s)
+        self.cpus = sorted(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else None
+        self.tick = os.sysconf("SC_CLK_TCK")
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, name="machine-load", daemon=True)
+        self._samples: list[tuple[float, int, float]] = []
+
+    def _busy_ticks(self) -> int:
+        want = None if self.cpus is None else {f"cpu{c}" for c in self.cpus}
+        busy = 0
+        with open("/proc/stat", encoding="ascii") as f:
+            for line in f:
+                if not line.startswith("cpu") or line.startswith("cpu "):
+                    continue
+                parts = line.split()
+                if want is not None and parts[0] not in want:
+                    continue
+                vals = [int(x) for x in parts[1:]]
+                busy += sum(vals[:8]) - vals[3] - vals[4]     # user..steal，去掉 idle / iowait
+        return busy
+
+    @staticmethod
+    def _mem_used_gib() -> float:
+        info = {}
+        with open("/proc/meminfo", encoding="ascii") as f:
+            for line in f:
+                k, v = line.split(":", 1)
+                info[k] = int(v.split()[0])
+        return (info["MemTotal"] - info["MemAvailable"]) / 2 ** 20
+
+    def _sample(self) -> None:
+        import time
+        self._samples.append((time.perf_counter(), self._busy_ticks(), self._mem_used_gib()))
+
+    def _run(self) -> None:
+        while not self._stop.wait(self.interval):
+            self._sample()
+
+    def start(self) -> "MachineLoad":
+        self._sample()
+        self._thread.start()
+        return self
+
+    def stop(self) -> dict[str, Any]:
+        self._stop.set()
+        self._thread.join(timeout=5)
+        self._sample()
+        (t0, b0, m0), (t1, b1, _) = self._samples[0], self._samples[-1]
+        wall = t1 - t0
+        busy = (b1 - b0) / self.tick
+        steps = [((bb - ba) / self.tick) / (tb - ta) for (ta, ba, _), (tb, bb, _) in zip(self._samples, self._samples[1:])
+                 if tb > ta]
+        n = len(self.cpus) if self.cpus is not None else None
+        return {"wall_s": round(wall, 3), "busy_core_s": round(busy, 2),
+                "avg_busy_cores": round(busy / wall, 2) if wall > 0 else None,
+                "peak_busy_cores": round(max(steps), 2) if steps else None,
+                "schedulable_cpus": n, "avg_utilization": round(busy / wall / n, 4) if wall > 0 and n else None,
+                "mem_used_gib_start": round(m0, 2), "mem_used_gib_peak": round(max(m for _, _, m in self._samples), 2),
+                "samples": len(self._samples), "interval_s": self.interval,
+                "source": "/proc/stat（本进程可调度 CPU，忙碌 = 总 − idle − iowait）+ /proc/meminfo（MemTotal − MemAvailable）"}

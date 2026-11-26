@@ -15,8 +15,9 @@
 | [ops/EXTENDED_PIPELINES.md](ops/EXTENDED_PIPELINES.md) | 历史扩展链与组件；视频入湖和 dataloader 属于同一业务，外部引擎接口另供 |
 | [ops/CROSS_ARCH_BENCHMARK.md](ops/CROSS_ARCH_BENCHMARK.md) | 跨架构（ARM / x86）对比的公平性条件与步骤 |
 | [ops/BENCHMARK_COMPARISON_MATRIX.md](ops/BENCHMARK_COMPARISON_MATRIX.md) | 对比矩阵：按声明的配对条件生成任意引擎/变体/架构对比 |
-| [data/DATASET_SOURCING.md](data/DATASET_SOURCING.md) | 数据集来源与许可 |
-| [data/REAL_DATA_BENCHMARK.md](data/REAL_DATA_BENCHMARK.md) | 构建各 pipeline 的输入 fixture |
+| [data/PRIMARY7_DATASETS.md](data/PRIMARY7_DATASETS.md) | 七条业务的目标数据集：下载、构建、核对与运行 |
+| [data/DATASET_SOURCING.md](data/DATASET_SOURCING.md) | 回归夹具的数据集来源与许可 |
+| [data/REAL_DATA_BENCHMARK.md](data/REAL_DATA_BENCHMARK.md) | 构建回归夹具 |
 | [GLOSSARY.md](GLOSSARY.md) | 术语 |
 
 ## 2. 阅读顺序
@@ -24,6 +25,7 @@
 | 目的 | 入口 |
 |---|---|
 | 从零部署 | `ops/INSTALL_DEPLOY.md` → `data/REAL_DATA_BENCHMARK.md` |
+| 准备七条业务的输入 | `data/PRIMARY7_DATASETS.md` |
 | 运行 pipeline | `ops/USER_MANUAL.md` |
 | 运行 AD 或文本近重复扩展链 | `ops/EXTENDED_PIPELINES.md` |
 | ARM / x86 对比 | `ops/CROSS_ARCH_BENCHMARK.md` |

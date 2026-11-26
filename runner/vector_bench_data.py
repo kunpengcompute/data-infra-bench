@@ -9,12 +9,21 @@
 查询与库内语言分布一致且不在库内。
 
 空间属性：数据集无坐标，按 row_id 的计数器哈希确定性生成（与分批方式无关），多中心聚集分布。
+
+数据源两种（任务 dataset.source）：
+- parquet（默认）：HF 原始分片 <语言>/<NNNN>.parquet，读 _id 与 emb；
+- fbin：存储机上 download_cohere_v3.py 写出的 base.fbin + query.fbin（按仓库路径排序、原行序只读 emb：
+  前 2 亿行为 base，紧接的 1000 行为 query；两文件首尾相接视为一个连续行序列）。
+  语种按 configs/vector/cohere_v3_fbin_rowmap.json 的行号对照表还原，_id 读自同序的附带文件
+  （scripts/data/fetch_cohere_v3_ids.py 从同一 HF 版本只读 _id 列，按源分片存 ids/<语言>/<NNNN>.parquet）；
+  选取、抽查询、写表、过滤索引与 parquet 源完全相同。
 """
 from __future__ import annotations
 
 import hashlib
 import json
 import math
+import struct
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -81,8 +90,12 @@ def _take_prefix(files: list[tuple[str, int]], lang: str, n: int) -> list[Segmen
 
 
 def selection_plan(available: dict[str, list[tuple[str, int]]], langs: list[str], total: int,
-                   mode: str) -> list[Segment]:
-    """取 total（= N+Q）行的分段计划。"""
+                   mode: str, weights: str = "data_card") -> list[Segment]:
+    """取 total（= N+Q）行的分段计划。
+
+    weights（stratified）：data_card = 数据卡段落数占比；available = 本数据源实际可取的行数占比
+    （fbin 只含按路径排序的前 2 亿行，部分语种不全或缺失，须按实际占比分层）。
+    """
     if mode == "prefix":
         segs, left = [], total
         for lang in langs:
@@ -94,8 +107,11 @@ def selection_plan(available: dict[str, list[tuple[str, int]]], langs: list[str]
                 return segs
         raise ValueError(f"所列语言共 {total - left} 行，不足 {total}")
     if mode == "stratified":
-        weights = np.array([COHERE_V3_LANG_COUNTS.get(l) or sum(r for _, r in available[l]) for l in langs],
-                           dtype=np.float64)
+        if weights not in ("data_card", "available"):
+            raise ValueError(f"未知分层权重 {weights!r}")
+        w = np.array([(COHERE_V3_LANG_COUNTS.get(l) if weights == "data_card" else None)
+                      or sum(r for _, r in available[l]) for l in langs], dtype=np.float64)
+        weights = w
         quota = np.floor(total * weights / weights.sum()).astype(np.int64)
         for i in np.argsort(-(total * weights / weights.sum() - quota))[: total - quota.sum()]:
             quota[i] += 1
@@ -227,6 +243,113 @@ def _iter_selected(source_dir: Path, segs: list[Segment], batch_rows: int = 6553
             yield s.lang, piece
 
 
+# ---------------------------------------------------------------------------
+# fbin 数据源
+# ---------------------------------------------------------------------------
+
+FBIN_HEADER = struct.Struct("<II")
+IDS_MANIFEST = "ids_manifest.json"     # scripts/data/fetch_cohere_v3_ids.py 写出
+
+
+def fbin_header(path: Path) -> tuple[int, int]:
+    """(rows, dim)，并核对文件大小 = 8 + rows × dim × 4。"""
+    with open(path, "rb") as f:
+        rows, dim = FBIN_HEADER.unpack(f.read(FBIN_HEADER.size))
+    expected = FBIN_HEADER.size + rows * dim * 4
+    if path.stat().st_size != expected:
+        raise ValueError(f"{path} 大小 {path.stat().st_size} 与文件头 {rows}×{dim} 不符（应为 {expected}）")
+    return rows, dim
+
+
+def load_fbin_rowmap(path: Path) -> dict[str, Any]:
+    doc = json.loads(Path(path).read_text(encoding="utf-8"))
+    if sum(r for _, r in doc["files"]) < doc["base_rows"] + doc["query_rows"]:
+        raise ValueError(f"{path}: 对照表行数不足 base+query")
+    return doc
+
+
+def scan_fbin(rowmap: dict[str, Any], fbin_rows: int) -> tuple[dict[str, list[tuple[str, int]]], dict[str, int]]:
+    """fbin（base 后接 query，共 fbin_rows 行）内各语言的分片及可取行数（按 fbin 顺序），以及每个分片首行的行号。"""
+    available: dict[str, list[tuple[str, int]]] = {}
+    offsets: dict[str, int] = {}
+    start = 0
+    for file, rows in rowmap["files"]:
+        if start >= fbin_rows:
+            break
+        take = min(rows, fbin_rows - start)
+        offsets[file] = start
+        available.setdefault(file.split("/")[0], []).append((file, take))
+        start += rows
+    if start < fbin_rows:
+        raise ValueError(f"对照表只覆盖 {start} 行，fbin 有 {fbin_rows} 行")
+    return available, offsets
+
+
+def _id_lang(doc_id: str) -> str:
+    """20231101.be-x-old_807_0 → be-x-old。"""
+    return doc_id.split(".", 1)[1].rsplit("_", 2)[0]
+
+
+class FbinRows:
+    """base.fbin 后接 query.fbin（可无）的只读行序列：按全局行号取 [g0, g0 + n) 行向量。"""
+
+    def __init__(self, base: Path, query: Path | None = None):
+        rows, dim = fbin_header(base)
+        if dim != VECTOR_DIM:
+            raise ValueError(f"{base} 维度 {dim}，应为 {VECTOR_DIM}")
+        self.parts = [(0, rows, np.memmap(base, dtype="<f4", mode="r", offset=FBIN_HEADER.size, shape=(rows, dim)))]
+        if query is not None:
+            q_rows, q_dim = fbin_header(query)
+            if q_dim != dim:
+                raise ValueError(f"{query} 维度 {q_dim} 与 {base} 的 {dim} 不同")
+            self.parts.append((rows, q_rows, np.memmap(query, dtype="<f4", mode="r", offset=FBIN_HEADER.size,
+                                                       shape=(q_rows, dim))))
+        self.rows = sum(n for _, n, _ in self.parts)
+
+    def read(self, g0: int, n: int) -> np.ndarray:
+        if g0 < 0 or g0 + n > self.rows:
+            raise ValueError(f"行 [{g0}, {g0 + n}) 超出 fbin 行数 {self.rows}")
+        out = []
+        for start, rows, mm in self.parts:
+            lo, hi = max(g0, start), min(g0 + n, start + rows)
+            if lo < hi:
+                out.append(np.asarray(mm[lo - start:hi - start], dtype=np.float32))
+        return np.ascontiguousarray(np.concatenate(out) if len(out) > 1 else out[0])
+
+
+def check_fbin_ids(ids_dir: Path, rowmap: dict[str, Any], segs: list[Segment]) -> None:
+    """写表前核对 _id 附带文件：存在；行数等于对照表；每段首尾两行 _id 的语种等于对照表给出的语种。"""
+    import pyarrow.parquet as pq
+
+    expected_rows = dict((f, r) for f, r in rowmap["files"])
+    for s in segs:
+        ids_file = ids_dir / s.file
+        if not ids_file.is_file():
+            raise FileNotFoundError(f"缺 _id 附带文件 {ids_file}（scripts/data/fetch_cohere_v3_ids.py）")
+        if pq.ParquetFile(ids_file).metadata.num_rows != expected_rows[s.file]:
+            raise ValueError(f"{ids_file} 行数与对照表 {expected_rows[s.file]} 不符")
+        ids = pq.read_table(ids_file, columns=["_id"]).column("_id")
+        for edge in (s.start, s.start + s.count - 1):
+            if _id_lang(ids[edge].as_py()) != s.lang:
+                raise ValueError(f"{s.file} 第 {edge} 行 _id {ids[edge].as_py()} 的语种不是 {s.lang}：附带文件与 fbin 不对齐")
+
+
+def _iter_selected_fbin(vectors: FbinRows, ids_dir: Path, offsets: dict[str, int],
+                        segs: list[Segment], batch_rows: int = 65536) -> Iterator[tuple[str, Any]]:
+    """按计划顺序产出 (lang, RecordBatch[_id, emb])：向量按全局行号读 fbin，_id 读同序附带文件（先经 check_fbin_ids）。"""
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    for s in segs:
+        ids = pq.read_table(ids_dir / s.file, columns=["_id"]).column("_id").combine_chunks()
+        g0 = offsets[s.file] + s.start
+        for off in range(0, s.count, batch_rows):
+            n = min(batch_rows, s.count - off)
+            vec = vectors.read(g0 + off, n)
+            emb = pa.FixedSizeListArray.from_arrays(pa.array(vec.reshape(-1)), VECTOR_DIM)
+            yield s.lang, pa.RecordBatch.from_arrays([ids.slice(s.start + off, n), emb], names=["_id", "emb"])
+
+
 def _to_columns(lang: str, piece: Any) -> dict[str, Any]:
     import pyarrow as pa
     import pyarrow.compute as pc
@@ -248,7 +371,8 @@ def _to_columns(lang: str, piece: Any) -> dict[str, Any]:
 
 
 def write_dataset(source_dir: Path, segs: list[Segment], q_pos: np.ndarray, out_dir: Path,
-                  geo_cfg: dict[str, Any], *, rows_per_file: int, data_storage_version: str) -> dict[str, Any]:
+                  geo_cfg: dict[str, Any], *, rows_per_file: int, data_storage_version: str,
+                  pieces: Iterable[tuple[str, Any]] | None = None) -> dict[str, Any]:
     """写库表 dataset.lance 与查询集 queries.npy / queries.json，返回计数。"""
     import lance
     import pyarrow as pa
@@ -260,7 +384,7 @@ def write_dataset(source_dir: Path, segs: list[Segment], q_pos: np.ndarray, out_
     counter = {"base": 0, "pos": 0}
 
     def batches() -> Iterator[Any]:
-        for lang, piece in _iter_selected(source_dir, segs):
+        for lang, piece in (pieces if pieces is not None else _iter_selected(source_dir, segs)):
             cols = _to_columns(lang, piece)
             n = piece.num_rows
             gpos = np.arange(counter["pos"], counter["pos"] + n)
@@ -353,22 +477,99 @@ def build_filter_indexes(dataset_uri: str) -> list[dict[str, Any]]:
     return out
 
 
-def prepare(source_dir: Path, out_dir: Path, *, langs: list[str], base_rows: int, n_queries: int,
+def _fbin_source(source_dir: Path, source: dict[str, Any]) -> dict[str, Any]:
+    """解析并核对 fbin 数据源：对照表、base / query fbin 文件头与大小、下载状态与 _id 附带文件的版本。"""
+    rowmap_path = Path(source["rowmap"])
+    rowmap = load_fbin_rowmap(rowmap_path)
+    base = source_dir / source.get("base", "base.fbin")
+    rows, dim = fbin_header(base)
+    if (rows, dim) != (rowmap["base_rows"], rowmap["dimension"]):
+        raise ValueError(f"{base} 文件头 {rows}×{dim} 与对照表 {rowmap['base_rows']}×{rowmap['dimension']} 不符")
+    query = source_dir / source.get("query", "query.fbin")
+    if query.is_file():
+        q_rows, q_dim = fbin_header(query)
+        if (q_rows, q_dim) != (rowmap["query_rows"], rowmap["dimension"]):
+            raise ValueError(f"{query} 文件头 {q_rows}×{q_dim} 与对照表 {rowmap['query_rows']}×{rowmap['dimension']} 不符")
+    else:
+        query = None
+    vectors = FbinRows(base, query)
+    ids_dir = source_dir / source.get("ids_dir", "ids")
+    ids_manifest_path = ids_dir / IDS_MANIFEST
+    ids_manifest = None
+    if ids_manifest_path.is_file():
+        ids_manifest = json.loads(ids_manifest_path.read_text(encoding="utf-8"))
+        if (ids_manifest.get("repo"), ids_manifest.get("revision")) != (rowmap["repo"], rowmap["revision"]):
+            raise ValueError(f"_id 附带文件的来源 {ids_manifest.get('repo')}@{ids_manifest.get('revision')} 与对照表不同")
+    state_path = source_dir / source.get("download_state", "download_state.json")
+    state_revision = None
+    if state_path.is_file():
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+        state_revision = state.get("revision")
+        if state_revision != rowmap["revision"] or state.get("repo") != rowmap["repo"]:
+            raise ValueError(f"下载状态的仓库 / 版本 {state.get('repo')}@{state_revision} 与对照表不同")
+        listed = state.get("files") or []
+        mapped = [f for f, _ in rowmap["files"]]
+        n = min(len(listed), len(mapped))
+        if listed[:n] != mapped[:n]:
+            raise ValueError("下载状态中的分片顺序与对照表不同")
+    elif source.get("require_download_state", True):
+        raise FileNotFoundError(f"缺下载状态 {state_path}（核对 fbin 的来源版本与分片顺序）")
+    available, offsets = scan_fbin(rowmap, vectors.rows)
+    return {"rowmap": rowmap, "rowmap_path": rowmap_path, "base": base, "query": query, "vectors": vectors,
+            "rows": vectors.rows, "dim": dim, "ids_dir": ids_dir, "ids_manifest": ids_manifest,
+            "available": available, "offsets": offsets, "download_state_revision": state_revision}
+
+
+def prepare(source_dir: Path, out_dir: Path, *, langs: list[str] | None, base_rows: int, n_queries: int,
             mode: str, seed: int, geo_cfg: dict[str, Any], rows_per_file: int,
-            data_storage_version: str, hash_sources: bool = True) -> dict[str, Any]:
+            data_storage_version: str, hash_sources: bool = True,
+            source: dict[str, Any] | None = None) -> dict[str, Any]:
     import lance
 
     out_dir.mkdir(parents=True, exist_ok=False)
-    available = scan_source(source_dir, langs)
-    segs = selection_plan(available, langs, base_rows + n_queries, mode)
+    kind = (source or {}).get("kind", "parquet")
+    fb = None
+    if kind == "fbin":
+        fb = _fbin_source(source_dir, source)
+        available = fb["available"]
+        langs = langs or list(available)                     # fbin 顺序（按仓库路径排序）
+        missing = [l for l in langs if l not in available]
+        if missing:
+            raise ValueError(f"fbin 中没有这些语言：{missing}")
+        segs = selection_plan(available, langs, base_rows + n_queries, mode, weights="available")
+        check_fbin_ids(fb["ids_dir"], fb["rowmap"], segs)
+        pieces = _iter_selected_fbin(fb["vectors"], fb["ids_dir"], fb["offsets"], segs)
+    elif kind == "parquet":
+        langs = langs or list(COHERE_V3_LANG_COUNTS)
+        available = scan_source(source_dir, langs)
+        segs = selection_plan(available, langs, base_rows + n_queries, mode)
+        pieces = None
+    else:
+        raise ValueError(f"未知数据源 {kind!r}")
     q_pos = query_positions(segs, n_queries, seed)
     counts = write_dataset(source_dir, segs, q_pos, out_dir, geo_cfg, rows_per_file=rows_per_file,
-                           data_storage_version=data_storage_version)
+                           data_storage_version=data_storage_version, pieces=pieces)
     write_sweep_order(out_dir, seed)
     indexes = build_filter_indexes(str(out_dir / "dataset.lance"))
     used_files = sorted({s.file for s in segs})
+    if fb is None:
+        source_record = {"kind": "parquet",
+                         "source_sha256": {f: sha256_file(source_dir / f) for f in used_files} if hash_sources else None}
+    else:
+        source_record = {
+            "kind": "fbin", "repo": fb["rowmap"]["repo"], "revision": fb["rowmap"]["revision"],
+            "download_state_revision": fb["download_state_revision"],
+            "rowmap": str(fb["rowmap_path"]), "rowmap_sha256": sha256_file(fb["rowmap_path"]),
+            "base_fbin": {"rows": fb["vectors"].parts[0][1], "dim": fb["dim"], "bytes": fb["base"].stat().st_size,
+                          "sha256": sha256_file(fb["base"]) if hash_sources else None},
+            "query_fbin": None if fb["query"] is None else {
+                "rows": fb["vectors"].parts[1][1], "bytes": fb["query"].stat().st_size,
+                "sha256": sha256_file(fb["query"]) if hash_sources else None},
+            "ids_manifest_present": fb["ids_manifest"] is not None,
+            "ids_sha256": {f: sha256_file(fb["ids_dir"] / f) for f in used_files} if hash_sources else None}
     manifest = {
         "dataset": "CohereLabs/wikipedia-2023-11-embed-multilingual-v3",
+        "source": source_record,
         "selection": {"mode": mode, "langs": langs, "base_rows": base_rows, "queries": n_queries, "seed": seed,
                       "segments": [s.__dict__ for s in segs]},
         "counts": counts,
@@ -377,7 +578,6 @@ def prepare(source_dir: Path, out_dir: Path, *, langs: list[str], base_rows: int
         "data_storage_version": data_storage_version,
         "filter_indexes": indexes,
         "lance_version_used": lance.__version__,
-        "source_sha256": {f: sha256_file(source_dir / f) for f in used_files} if hash_sources else None,
         "queries_sha256": sha256_file(out_dir / "queries.npy"),
         "queries_sweep_order_sha256": sha256_file(out_dir / "queries_sweep_order.npy"),
         "data_fingerprint": data_fingerprint(str(out_dir / "dataset.lance")),

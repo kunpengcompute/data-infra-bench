@@ -22,6 +22,39 @@
     },
     "note": "当前启用的单一业务入口：原图/元数据构建、rosbag入湖、随机请求、B1容器适配与引擎、公共缩放及worker张量。下方v1字段只保留旧调用兼容；v2功能启用不等于正式合同或性能验收通过。"
   },
+  "video_profiles": {
+    "_doc": "一个任务、一个开关：scripts/pipelines/run_ad_video.py --video-profile {rgb24,gray12le}（默认 rgb24）。两条线同一请求规则、Lance 读取、Ray 执行与计时边界，只换视频处理设置；各用自己的 task_id / pipeline_id 记录结果，成绩不混比。launch_defaults 只能改 tier/样本数/种子/张量尺寸/构建并发/轮数，命令行参数仍优先。",
+    "rgb24": {
+      "task_id": "pipeline_ad_video@v2",
+      "pipeline_id": "pipeline_ad_video",
+      "role": "已验收主线：YUV 解码 → RGB24 张量（默认，行为不变）"
+    },
+    "gray12le": {
+      "task_id": "pipeline_ad_video_gray12le@v1",
+      "pipeline_id": "pipeline_ad_video_gray12le",
+      "display_name": "AD 视频处理（GRAY12LE 测试线）",
+      "launch_defaults": {
+        "rounds": 3
+      },
+      "note": "GRAY12LE 独立测试线：与 pipeline_ad_video（RGB24）同一请求规则、Lance 读取、Ray 执行与计时边界，只换视频处理设置。三路对比：基线 B1（维护者 Lance + PyAV seek，GRAY12LE 版待维护者提供）、B（引擎 + 原版 FFmpeg 8.1.2）、FB（同一引擎源码 + 打七补丁的 FFmpeg 8.1.2）。成绩不与 RGB24 线混比。",
+      "status": {
+        "state": "experimental",
+        "formal_matrix": false,
+        "note": "实验测试线，不进默认正式矩阵；不替换 pipeline_ad_video。",
+        "unfinished": [
+          "GRAY12LE 版维护者 B1（official.py）待维护者提供；登记 SHA256 前 B1 路线记为 pending_user_code，不以其它实现顶替",
+          "七补丁命中范围须靠实际调用 / 热点记录确认，不按输入格式预设"
+        ]
+      },
+      "description": "nuScenes 原始图片与元数据 → 亮度转 12-bit 单色（full range）并编 Main 12 4:0:0 H.265（GOP 规则同 RGB24 线）→ rosbag → 入湖（帧 offset、时间戳关联）→ 固定种子随机 clip × 当前帧及前 0.1 / 0.2 s 历史 × 六路相机（18 目标）→ B1：Lance Blob + PyAV seek / B、FB：Lance 媒体引擎定位、读取、解码 → 目标帧 GRAY12LE 输出 → 公共缩放（libswscale BILINEAR，GRAY12LE→GRAY12LE）与灰度张量组装 → Ray 返回 CPU 张量 [history=3, camera=6, 704, 1280]，小端 uint16，取值 0–4095。nuScenes 原图并未因此获得真实 12-bit 精度；这是从现有图片生成的 12-bit 编码测试输入。",
+      "input_notes": "构建段 build_nusc_h265_rosbag.py --video-profile gray12le 生成；冻结 rollup 记在 configs/ad_video_tiers.json 各分档 profiles.gray12le，与 RGB24 bag 分开。",
+      "stage_notes": {
+        "H:ad_video_media_engine_decode": "B / FB：daft.cls 调 read_frames_batch，LANCE_FFMPEG_OUTPUT_PIXEL_FORMAT=gray12le，外部媒体引擎（GRAY12LE 输出版本）",
+        "H:ad_video_b1_seek_decode": "基线 B1：维护者 read_frames_batch_b1（GRAY12LE 版待提供）",
+        "I:ad_video_tensor_assemble": "worker 内公共缩放与灰度张量组装，Arrow 整块返回 driver"
+      }
+    }
+  },
   "status": {
     "state": "experimental",
     "formal_matrix": false,

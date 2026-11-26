@@ -556,31 +556,105 @@ def _process_document(row: Mapping[str, Any], *, embedder: Callable[[str], list[
                              embedder=embedder, chunk_size=chunk_size)
 
 
+UDF_MODES = ("actor_pool", "process")
+DOCUMENT_ORDERS = ("input", "largest_first")
+
+
+def _pdf_page_count(path: str) -> int:
+    """Scheduling estimate only: page count from the PDF page tree (pypdfium2, a pdfplumber dependency).
+
+    Unreadable files count 0; the document is still processed and reports its own failure as usual.
+    pdfium is not thread-safe, so callers count serially (about 1.5 s per 2400 documents).
+    """
+    try:
+        import pypdfium2 as pdfium
+        doc = pdfium.PdfDocument(path)
+        try:
+            return len(doc)
+        finally:
+            doc.close()
+    except Exception:  # noqa: BLE001 - an estimate only; never changes what is processed
+        return 0
+
+
+def _balanced_dispatch_order(costs: Sequence[float], partitions: int) -> list[int]:
+    """Row order that makes Daft's contiguous into_partitions split cost-balanced, heaviest partition first.
+
+    Daft 0.7.2 on Ray splits N rows into consecutive chunks of ceil(N/P) rows (the last chunk shorter) and
+    dispatches them in index order. Documents are packed largest-first into chunks of exactly that size
+    (each to the least-loaded chunk with room); chunks are then emitted heaviest first, the short chunk last
+    so the boundaries line up. If the split rule differs, only the balance changes, never the output.
+    """
+    import heapq
+    import math
+
+    n = len(costs)
+    if n == 0:
+        return []
+    size = math.ceil(n / max(1, min(partitions, n)))
+    bins = math.ceil(n / size)
+    capacity = [size] * bins
+    capacity[-1] = n - size * (bins - 1)
+    members: list[list[int]] = [[] for _ in range(bins)]
+    loads = [0.0] * bins
+    heap = [(0.0, b) for b in range(bins)]
+    for i in sorted(range(n), key=lambda i: (-costs[i], i)):
+        load, b = heapq.heappop(heap)
+        members[b].append(i)
+        loads[b] = load + costs[i]
+        if len(members[b]) < capacity[b]:
+            heapq.heappush(heap, (loads[b], b))
+    full = sorted(range(bins - 1), key=lambda b: (-loads[b], b))
+    return [i for b in full + [bins - 1] for i in members[b]]
+
+
 def _process_documents_on_ray(rows: list[dict], process_kwargs: dict[str, Any], object_partitions: int | None,
-                              udf_concurrency: int | None) -> tuple[list[dict], dict[str, Any]]:
-    """每份文档一个 UDF 调用；按输入序号还原顺序，输出与串行相同。"""
+                              udf_concurrency: int | None, udf_mode: str = "actor_pool",
+                              document_order: str = "input") -> tuple[list[dict], dict[str, Any]]:
+    """每份文档一个 UDF 调用；按输入序号还原顺序，输出与串行相同。
+
+    udf_mode="actor_pool"：固定数量的常驻进程 actor（concurrency），分区按派发时排入各 actor。
+    udf_mode="process"：无状态行式 UDF，每个分区在独立子进程中执行，由 Ray 按空闲 CPU 动态派发分区；
+    文档处理本身（_process_document）两种模式完全相同。
+    document_order="largest_first"：只改调度——按页数把文档均衡装入分区、最重的分区先派发，
+    避免长文档排在末尾成为单核拖尾；输出仍按输入序号还原。
+    """
+    if udf_mode not in UDF_MODES:
+        raise ValueError(f"udf_mode must be one of {UDF_MODES}, got {udf_mode!r}")
+    if document_order not in DOCUMENT_ORDERS:
+        raise ValueError(f"document_order must be one of {DOCUMENT_ORDERS}, got {document_order!r}")
     if not rows:
-        return [], {"runner": "daft_ray", "object_partitions": 0, "udf_concurrency": 0}
+        return [], {"runner": "daft_ray", "object_partitions": 0, "udf_concurrency": 0, "udf_mode": udf_mode,
+                    "document_order": document_order}
     import daft
     from daft import DataType, col
 
     partitions = min(object_partitions or len(rows), len(rows))
     concurrency = min(udf_concurrency or 4, len(rows))  # 未指定时取保守起点，避免文档多时实例数超过核数
 
-    @daft.udf(return_dtype=DataType.string(), concurrency=concurrency, use_process=True, batch_size=1)
-    def process_udf(values):
-        out = []
-        for value in values.to_pylist():
-            item = json.loads(value)
-            out.append(json.dumps({"index": item["index"], "doc": _process_document(item["row"], **process_kwargs)}))
-        return out
+    def _one(value: str) -> str:
+        item = json.loads(value)
+        return json.dumps({"index": item["index"], "doc": _process_document(item["row"], **process_kwargs)})
 
-    df = daft.from_pydict({"_item": [json.dumps({"index": i, "row": row}) for i, row in enumerate(rows)]})
+    if udf_mode == "process":
+        process_udf = daft.func(return_dtype=DataType.string(), use_process=True)(_one)
+    else:
+        @daft.udf(return_dtype=DataType.string(), concurrency=concurrency, use_process=True, batch_size=1)
+        def process_udf(values):
+            return [_one(value) for value in values.to_pylist()]
+
+    order = list(range(len(rows)))
+    if document_order == "largest_first":
+        costs = [float(_pdf_page_count(str(row.get("file_path") or ""))) for row in rows]
+        order = _balanced_dispatch_order(costs, partitions)
+    df = daft.from_pydict({"_item": [json.dumps({"index": i, "row": rows[i]}) for i in order]})
     if partitions > 1:
         df = df.into_partitions(partitions)
     results = [json.loads(r["_doc"]) for r in df.with_column("_doc", process_udf(col("_item"))).select("_doc").to_pylist()]
     docs = [r["doc"] for r in sorted(results, key=lambda r: r["index"])]
-    return docs, {"runner": "daft_ray", "object_partitions": partitions, "udf_concurrency": concurrency}
+    return docs, {"runner": "daft_ray", "object_partitions": partitions, "udf_mode": udf_mode,
+                  "udf_concurrency": concurrency if udf_mode == "actor_pool" else None,
+                  "document_order": document_order}
 
 
 def run_two_layer_pdf(
@@ -595,6 +669,8 @@ def run_two_layer_pdf(
     use_ray: bool = False,
     object_partitions: int | None = None,
     udf_concurrency: int | None = None,
+    udf_mode: str = "actor_pool",
+    document_order: str = "input",
     document_batch_size: int | None = None,
     bind_content: bool = False,
 ) -> dict[str, Any]:
@@ -629,7 +705,8 @@ def run_two_layer_pdf(
     for start in range(0, max(len(rows), 1), size):
         batch = rows[start:start + size]
         if use_ray:
-            docs, execution = _process_documents_on_ray(batch, process_kwargs, object_partitions, udf_concurrency)
+            docs, execution = _process_documents_on_ray(batch, process_kwargs, object_partitions, udf_concurrency, udf_mode,
+                                                        document_order)
         else:
             docs = [_process_document(row, **process_kwargs) for row in batch]
         for doc in docs:

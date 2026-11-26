@@ -11,81 +11,145 @@
       "id": "text",
       "case_id": "BM-TXT-02",
       "name": "TXT-02 文本近重复清洗入湖",
-      "task": "tasks/pipeline_text_fineweb_minhash_lsh.json",
+      "task": "tasks/pipeline_text_fineweb_minhash_lsh_v1.json",
       "entry": "scripts/pipelines/run_pipeline.sh",
-      "current_fixture": "fixtures/text_neardup_s0.lance (800 rows; real C4 documents plus frozen near-duplicate variants)",
-      "target_dataset": "FineWeb",
+      "current_fixture": "fixtures/primary7/text_fineweb_edu.lance (FineWeb-Edu parquet via scripts/data/primary7_datasets.py build text)",
+      "target_dataset": "FineWeb-Edu (HuggingFaceFW/fineweb-edu), about 5.84 TB (user 2026-11-19)",
       "target_connected": false,
       "default_implementation": "Daft UDF/official DJ adapters plus native MinHash, 64 permutations, 8 bands; separate DJ executor",
       "candidate": "runner.text_alignment_candidate: explicit DJ clean/exact-dedup/chunk stage; not a full TXT-02 replacement",
       "timing": "Daft write_lance depends on include_write_lance_in_elapsed/profile; DJ export and later Lance conversion have different boundaries",
-      "verified": ["Historical frozen expected-ID fixture", "Explicit DJ clean/exact-dedup/chunk candidate: 4 inputs to 6 chunks, both expression modes equal direct DJ under 2-CPU Ray"],
-      "unverified": ["Full-corpus equivalence", "Representative-scale throughput"],
-      "migration_changes_workload": true
+      "verified": [
+        "Historical frozen expected-ID fixture",
+        "Explicit DJ clean/exact-dedup/chunk candidate: 4 inputs to 6 chunks, both expression modes equal direct DJ under 2-CPU Ray",
+        "2026-11-19 dev box: fixed input built from real upstream samples (format check, not scale)"
+      ],
+      "unverified": [
+        "Full-corpus equivalence",
+        "Representative-scale throughput",
+        "Target-machine build at formal scale"
+      ],
+      "migration_changes_workload": true,
+      "previous_tasks": [
+        "tasks/pipeline_text_fineweb_minhash_lsh.json (current fixture: fixtures/text_neardup_s0.lance (800 rows; real C4 documents plus frozen near-duplicate variants))"
+      ],
+      "input_contract": "configs/pipelines/primary7_datasets.json"
     },
     {
       "id": "video",
       "case_id": "BM-VID-01",
       "name": "长视频场景切分",
-      "task": "tasks/video_scene_split_etl.json",
+      "task": "tasks/video_scene_split_etl_v1.json",
       "entry": "scripts/pipelines/run_two_layer_video_segments.py",
-      "current_fixture": "fixtures/canonical/msrvtt_video.lance (20 short clips)",
-      "target_dataset": "Open-Sora-Plan (user supplied)",
+      "current_fixture": "fixtures/primary7/open_sora_plan_pixabay_video.lance (pixabay_v2_tar via scripts/data/primary7_datasets.py build video)",
+      "target_dataset": "Open-Sora-Plan v1.1.0 pixabay_v2_tar (LanguageBind/Open-Sora-Plan-v1.1.0), user 2026-11-19",
       "target_connected": false,
       "default_implementation": "FFmpeg/PyAV UDF; object filters precede scene and duration fanout",
       "candidate": "run_two_layer_video_segments.py --candidate-mode source-v1: preprocessing, physical scenes, duration subdivision and representative frames; explicit duration-filter scope",
       "timing": "Object preprocessing, physical scene/4-second splitting, representative-frame extraction and writes; record actual runner options",
-      "verified": ["Existing physical segment machinery", "Explicit source-v1 candidate: real 6-second two-scene input to 3 segments and 3 frames under 2-CPU Ray", "Original/processed duration boundary tests; source filtering only once"],
-      "unverified": ["User long-video input", "Target-corpus source PTS coverage", "Production choice of source versus segment 600-second filter scope"],
-      "migration_changes_workload": true
+      "verified": [
+        "Existing physical segment machinery",
+        "Explicit source-v1 candidate: real 6-second two-scene input to 3 segments and 3 frames under 2-CPU Ray",
+        "Original/processed duration boundary tests; source filtering only once",
+        "2026-11-19 dev box: fixed input built from real upstream samples (format check, not scale)"
+      ],
+      "unverified": [
+        "User long-video input",
+        "Target-corpus source PTS coverage",
+        "Production choice of source versus segment 600-second filter scope",
+        "Target-machine build at formal scale"
+      ],
+      "migration_changes_workload": true,
+      "previous_tasks": [
+        "tasks/video_scene_split_etl.json (current fixture: fixtures/canonical/msrvtt_video.lance (20 short clips))"
+      ],
+      "input_contract": "configs/pipelines/primary7_datasets.json"
     },
     {
       "id": "image",
       "case_id": "BM-IMG-01",
       "name": "图像策管",
-      "task": "tasks/pipeline_image_full_min.json",
+      "task": "tasks/pipeline_image_full_min_v2.json",
+      "previous_tasks": [
+        "tasks/pipeline_image_full_min_v1.json (current fixture: fixtures/media/image_manifest.jsonl (3 smoke images))",
+        "tasks/pipeline_image_full_min.json (v0: CLIP placeholder emitted a string, kept for reproduction)"
+      ],
       "entry": "scripts/pipelines/run_pipeline.sh",
-      "current_fixture": "fixtures/media/image_manifest.jsonl (3 smoke images)",
-      "target_dataset": "LAION",
+      "current_fixture": "fixtures/primary7/webvision2_image.lance (WebVision 2.0 train tars via scripts/data/primary7_datasets.py build image)",
+      "target_dataset": "WebVision 2.0 benchmark, about 1.28 TB (user 2026-11-19)",
       "target_connected": false,
-      "default_implementation": "CPU UDF, aHash dedup, three approved model placeholders; partial native expressions",
+      "default_implementation": "CPU UDF, aHash dedup, three approved model placeholders (mock.v1; CLIP emits fixed_size_list<float>[512]; output keeps sample_id); partial native expressions",
       "candidate": "runner.media_quality_candidate: image quality metrics; Binary passthrough compatibility fixed",
       "timing": "Pipeline materialization and optional Lance sink follow the selected timing profile",
-      "verified": ["CPU/mock scope agreed; not real CLIP inference"],
-      "unverified": ["Representative LAION curation scale", "Approved placeholder models are not real inference measurements"],
-      "migration_changes_workload": true
+      "verified": [
+        "CPU/mock scope agreed; not real CLIP inference",
+        "v1 smoke via primary launcher (dev box, 8 CPU, 1000 LAION images): 996 rows, clip_embedding fixed_size_list<float>[512] + sample_id, same kept set as v0, identical output under a second data root",
+        "2026-11-19 dev box: fixed input built from real upstream samples (format check, not scale)"
+      ],
+      "unverified": [
+        "Representative LAION curation scale",
+        "Approved placeholder models are not real inference measurements",
+        "Target-machine build at formal scale"
+      ],
+      "migration_changes_workload": true,
+      "input_contract": "configs/pipelines/primary7_datasets.json"
     },
     {
       "id": "audio",
       "case_id": "BM-AUD-01",
       "name": "ASR 音频准备",
-      "task": "tasks/audio_asr_prep_canonical.json",
+      "task": "tasks/audio_asr_prep_canonical_v1.json",
       "entry": "scripts/pipelines/run_two_layer_audio.py",
-      "current_fixture": "fixtures/canonical/librispeech_audio.lance (50 rows declared in task)",
+      "current_fixture": "fixtures/primary7/common_voice_22_0_audio.lance (Common Voice 22.0 tars via scripts/data/primary7_datasets.py build audio)",
       "target_dataset": "fsicoli/common_voice_22_0; all languages/all subsets (PM selection)",
       "target_connected": false,
       "default_implementation": "FFmpeg preparation and shared physical fanout; sequential comparator is not DJ executor; astats SNR proxy",
       "candidate": "run_two_layer_audio.py --candidate-mode observed-v1: complete preparation and physical fanout with source provenance/error counts; no ASR model and no Common Voice integration claimed",
       "timing": "Shared object stage once, followed by separately measured fanout; not two independent DJ/Daft end-to-end runs",
-      "verified": ["Existing physical slicing implementation", "Explicit observed-v1 complete preparation and physical splitting: real tiny WAV to 2 segments under 2-CPU Ray; local filtered/missing-input paths preserve counts and fail exit"],
-      "unverified": ["Common Voice integration", "True NMF SNR equivalence"],
-      "migration_changes_workload": true
+      "verified": [
+        "Existing physical slicing implementation",
+        "Explicit observed-v1 complete preparation and physical splitting: real tiny WAV to 2 segments under 2-CPU Ray; local filtered/missing-input paths preserve counts and fail exit",
+        "2026-11-19 dev box: fixed input built from real upstream samples (format check, not scale)"
+      ],
+      "unverified": [
+        "Common Voice integration",
+        "True NMF SNR equivalence",
+        "Target-machine build at formal scale"
+      ],
+      "migration_changes_workload": true,
+      "previous_tasks": [
+        "tasks/audio_asr_prep_canonical.json (current fixture: fixtures/canonical/librispeech_audio.lance (50 rows declared in task))"
+      ],
+      "input_contract": "configs/pipelines/primary7_datasets.json"
     },
     {
       "id": "pdf",
       "case_id": "BM-PDF-01",
       "name": "PDF 文档解析向量化",
-      "task": "tasks/pipeline_pdf_full_min.json",
+      "task": "tasks/pipeline_pdf_full_min_v1.json",
       "entry": "scripts/pipelines/run_two_layer_pdf.py",
-      "current_fixture": "configs/pdf_fixture_manifest.jsonl (three registered PDFs); old single-column task is not the deep entry",
-      "target_dataset": "FinePDFs original PDF files (extracted parquet text is not parser input)",
+      "current_fixture": "fixtures/primary7/pdfa_eng_pdf_manifest.jsonl (pdfa-eng-wds shards via scripts/data/primary7_datasets.py build pdf)",
+      "target_dataset": "pixparse/pdfa-eng-wds original PDFs in WebDataset shards, about 1.5 TB (user 2026-11-19)",
       "target_connected": false,
       "default_implementation": "pdfplumber/OCR/tables/MiniLM-384; six Lance outputs; no complete DJ comparator",
       "candidate": "run_two_layer_pdf --bind-content --document-batch-size: optional identity and bounded derived-row batches",
       "timing": "Parsing, OCR, embedding and six writes in total_e2e_s; optional identity preflight reported separately",
-      "verified": ["Existing six-table schemas and failure routing", "Content-bound, document-batched real CLI: 3 synthetic text-layer PDFs, 6 pages, 6 Lance tables, real cached MiniLM vectors under 2-CPU Ray; no OCR exercised"],
-      "unverified": ["Raw PDF source delivery", "Large driver-memory bound", "Model-equipped target execution"],
-      "migration_changes_workload": true
+      "verified": [
+        "Existing six-table schemas and failure routing",
+        "Content-bound, document-batched real CLI: 3 synthetic text-layer PDFs, 6 pages, 6 Lance tables, real cached MiniLM vectors under 2-CPU Ray; no OCR exercised",
+        "2026-11-19 dev box: fixed input built from real upstream samples (format check, not scale)"
+      ],
+      "unverified": [
+        "Raw PDF source delivery",
+        "Large driver-memory bound",
+        "Model-equipped target execution",
+        "Target-machine build at formal scale"
+      ],
+      "migration_changes_workload": true,
+      "previous_tasks": [
+        "tasks/pipeline_pdf_full_min.json (current fixture: configs/pdf_fixture_manifest.jsonl (three registered PDFs); old single-column task is not the deep entry)"
+      ],
+      "input_contract": "configs/pipelines/primary7_datasets.json"
     },
     {
       "id": "ads",
@@ -93,23 +157,37 @@
       "name": "AD 视频处理（构建、rosbag 入湖和视频处理）",
       "task": "tasks/pipeline_ad_video.json",
       "entry": "scripts/pipelines/run_ad_video.py",
-      "launch_args": ["--task", "tasks/pipeline_ad_video.json"],
-      "internal_components": ["pipeline_ad_video_rosbag_ingest", "pipeline_ad_video_gop_dataloader"],
+      "launch_args": [
+        "--task",
+        "tasks/pipeline_ad_video.json"
+      ],
+      "internal_components": [
+        "pipeline_ad_video_rosbag_ingest",
+        "pipeline_ad_video_gop_dataloader"
+      ],
       "current_fixture": "Frozen nuScenes-derived rosbag tiers plus real nuScenes mini s0 raw reconstruction; rt10 candidate 12 samples / 216 targets",
       "target_dataset": "nuScenes original images and metadata",
       "target_connected": false,
       "default_implementation": "One task-configured parent run: raw metadata and images, construction, rosbag ingestion, frozen rt10 requests, B1 seek/container adapter and engine, shared worker tensor output. Old v1 flags remain compatibility-only.",
       "candidate": "scripts/pipelines/run_ad_video_sampling_candidate.py: raw images -> H.265/rosbag -> frozen random clip/10Hz requests -> B1 container candidate/engine -> common swscale/tensor -> Ray CPU output; opt-in, formal=false",
       "timing": "New contract separates construction, ingestion and video processing; old two-stage results do not cover construction",
-      "verified": ["Existing rosbag chain and raw mini reconstruction", "rt10 candidate on 16-CPU Ray: both B1 container candidate and old functional engine 216/216 oracle-correct, identical requests and tensors", "Independent hardcase core/query candidate real mini and MiniLM Ray check, 51 events and query outputs equal legacy inline"],
-      "unverified": ["Formal B1 container/PTS contract approval", "Production sampling and resize contract approval", "Newest optimized engine and target-scale fair performance"],
+      "verified": [
+        "Existing rosbag chain and raw mini reconstruction",
+        "rt10 candidate on 16-CPU Ray: both B1 container candidate and old functional engine 216/216 oracle-correct, identical requests and tensors",
+        "Independent hardcase core/query candidate real mini and MiniLM Ray check, 51 events and query outputs equal legacy inline"
+      ],
+      "unverified": [
+        "Formal B1 container/PTS contract approval",
+        "Production sampling and resize contract approval",
+        "Newest optimized engine and target-scale fair performance"
+      ],
       "migration_changes_workload": true
     },
     {
       "id": "vector",
       "case_id": "BM-VEC-01",
       "name": "Lance 向量检索",
-      "task": "tasks/pipeline_lance_vector_search.json",
+      "task": "tasks/pipeline_lance_vector_search_v1.json",
       "entry": "scripts/pipelines/run_lance_vector_bench.py",
       "current_fixture": "Closure smoke: 12000 real Cohere rows, 24 held-out queries; five independent builds",
       "target_dataset": "CohereLabs/wikipedia-2023-11-embed-multilingual-v3; 200000000 rows x 1024 dimensions",
@@ -117,9 +195,20 @@
       "default_implementation": "Historical V0/V1/V2 matrix with PCA/SVE-specific V2 linkage",
       "candidate": "run_lance_vector_bench.py run --opt-build: independently identified OPT environment; no mandatory PCA/SVE",
       "timing": "Build, search and independent end-to-end passes; cgroup/cache gates and repeated-build variability retained",
-      "verified": ["Five-build small-data closure; strict V0/V1 and dev V2 fallback"],
-      "unverified": ["Full scale at 6 GiB", "950 real SVE", "9654 comparison"],
-      "migration_changes_workload": true
+      "verified": [
+        "Five-build small-data closure; strict V0/V1 and dev V2 fallback"
+      ],
+      "unverified": [
+        "Full scale at 6 GiB",
+        "950 real SVE",
+        "9654 comparison"
+      ],
+      "migration_changes_workload": true,
+      "previous_tasks": [
+        "tasks/pipeline_lance_vector_search.json (current fixture: Closure smoke: 12000 real Cohere rows, 24 held-out queries; five independent builds)"
+      ],
+      "resources_note": "v1: build tier B 16 cores / 32 GiB; search fixed at R1 12 cores / 6 GiB (user 2026-11-19)"
     }
-  ]
+  ],
+  "inspection_note": "2026-11-19: five pipelines moved to task versions that read the fixed inputs in configs/pipelines/primary7_datasets.json; previous versions kept."
 }

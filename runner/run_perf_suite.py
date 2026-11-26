@@ -62,24 +62,27 @@ class RunContext:
     out_dir: str
 
 
-def _apply_profile_udf_concurrency(task: dict[str, Any]) -> dict[str, Any] | None:
-    """档位固定 UDF 并发时，按任务可能打开的 actor 池数分配实例数。显式设置的环境变量优先。
+def _apply_profile_udf_concurrency(task: dict[str, Any], cluster_profile: dict[str, Any] | None = None) -> dict[str, Any] | None:
+    """档位固定 UDF 并发时，按本次实际打开的 actor 池数分配实例数。显式设置的环境变量优先。
 
-    string mapper 与去重 key 都走 _make_mapper_udf，各开一个池；向量 mapper 不接并发；相邻 mapper
-    融合后池会更少，这里按上界算，保证 actor 总数不超过档位值。
+    池数取自实际执行组（pipeline_builder.udf_actor_pools：融合块算一个池，原生表达式 mapper、向量 mapper、
+    原生 MinHash 不开池），而不是原始步骤数；actor 总数仍不超过档位值，避免抢不到核而启动超时。
     """
-    from runner.parallelism_policy import pipeline_spec_from_steps
+    from runner.pipeline_builder import udf_actor_pools
 
-    ops = pipeline_spec_from_steps(task.get("pipeline") or []).ops
-    pools = sum(1 for op in ops if op.category in ("mapper", "deduplicator") and not op.is_vector_emit)
+    profile = dict(task.get("engine_overrides") or {})
+    profile.update(cluster_profile or {})
+    groups = udf_actor_pools(task.get("pipeline") or [], profile)
+    pools = len(groups)
     rows = (task.get("input") or {}).get("rows")
     concurrency = udf_concurrency_for(pools, rows if isinstance(rows, int) else None)
     if concurrency is None:
         return None
     os.environ.setdefault("VOLC_UDF_CONCURRENCY", str(concurrency))
     os.environ.setdefault("VOLC_UDF_USE_PROCESS", "1")
-    return {"mapper_pools": pools, "concurrency": int(os.environ["VOLC_UDF_CONCURRENCY"]),
-            "use_process": os.environ["VOLC_UDF_USE_PROCESS"] == "1"}
+    return {"mapper_pools": pools, "pool_groups": groups, "concurrency": int(os.environ["VOLC_UDF_CONCURRENCY"]),
+            "use_process": os.environ["VOLC_UDF_USE_PROCESS"] == "1",
+            "allocation": "actual execution groups; equal share of the profile's actor budget per pool"}
 
 
 def _cluster_profile(task: Dict[str, Any], cli_profile: Dict[str, Any] | None) -> Dict[str, Any]:
@@ -275,7 +278,7 @@ def main() -> None:
     cluster_profile, result["parallelism_apply"] = apply_parallelism(
         cluster_profile, _apply_rec, enabled=apply_enabled_rules())
     if ctx.engine_id == "daft_ray":
-        result["udf_parallelism"] = _apply_profile_udf_concurrency(task)
+        result["udf_parallelism"] = _apply_profile_udf_concurrency(task, cluster_profile)
     _ru_before = rusage_snapshot()
     try:
         metrics = run_task(task, ctx.engine_id, cluster_profile)
@@ -308,11 +311,11 @@ def main() -> None:
 
     # GPU/NPU mock provenance(Mock 规范 §三.2):run 级声明本条 pipeline 里哪些算子是 mock 替身
     # (目标模型/版本/时延模式),报告据此标注、不得简称"模型已跑通"。纯真实链(core/PDF)→
-    # has_mock=False,不误标。静态从 pipeline dj_ops 派生,与运行成败无关,故置于写盘前恒执行。
+    # has_mock=False,不误标。从 pipeline 步骤(含 params)派生,与运行成败无关,故置于写盘前恒执行。
     from ops.mock_provenance import mock_manifest
     from registry import step_dj_ops
     result["mock_provenance"] = mock_manifest(
-        [step_dj_ops(s) for s in (task.get("pipeline") or [])]
+        [{**s, "dj_ops": step_dj_ops(s)} for s in (task.get("pipeline") or [])]
     )
 
     out_path = os.path.join(ctx.out_dir, f"{ctx.task_id}__{ctx.engine_id}__{ctx.run_id}.json")

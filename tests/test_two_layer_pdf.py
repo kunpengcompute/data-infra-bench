@@ -334,7 +334,9 @@ def test_check_golden_pdf_deep_unreadable_fails():
     assert any("5 表不可回读" in e for e in check_golden(contract, result))
 
 
-def test_ray_output_matches_serial(tmp_path):
+@pytest.mark.parametrize("udf_mode,document_order",
+                         [("actor_pool", "input"), ("process", "input"), ("process", "largest_first")])
+def test_ray_output_matches_serial(tmp_path, udf_mode, document_order):
     pytest.importorskip("pdfplumber"); pytest.importorskip("lance"); pytest.importorskip("reportlab")
     pytest.importorskip("daft"); pytest.importorskip("ray")
     import lance
@@ -343,7 +345,10 @@ def test_ray_output_matches_serial(tmp_path):
     rows = [{"sample_id": "missing", "file_path": str(tmp_path / "nope.pdf")}]
     for i in range(4):
         path = tmp_path / f"doc{i}.pdf"
-        c = canvas.Canvas(str(path)); c.drawString(72, 720, f"document {i} body text"); c.save()
+        c = canvas.Canvas(str(path))
+        for page in range(i + 1):  # different page counts, so largest_first really reorders dispatch
+            c.drawString(72, 720, f"document {i} page {page} body text"); c.showPage()
+        c.save()
         rows.append({"sample_id": f"doc{i}", "file_path": str(path)})
 
     # Daft 同一进程只能设一次 runner，其他测试可能已经用过，所以 Ray 路径放到子进程。
@@ -351,24 +356,61 @@ def test_ray_output_matches_serial(tmp_path):
 import json, sys
 import daft, ray
 from runner import two_layer_pdf as P
-rows, out = json.loads(sys.argv[1]), sys.argv[2]
+rows, out, mode, order = json.loads(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
 def embed(_text):
     return [0.01] * 384
 ray.init(address="local", num_cpus=2, include_dashboard=False, ignore_reinit_error=True)
 daft.set_runner_ray()
 metrics = P.run_two_layer_pdf(rows, out, embedder=embed, enable_ocr=False, use_ray=True,
-                              object_partitions=3, udf_concurrency=2)
+                              object_partitions=3, udf_concurrency=2, udf_mode=mode,
+                              document_order=order)
 print("RESULT " + json.dumps({"execution": metrics["execution"], "uris": metrics["lance_outputs"]}))
 """
     env = {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1])}
-    done = subprocess.run([sys.executable, "-c", script, json.dumps(rows), str(tmp_path / "ray")],
+    done = subprocess.run([sys.executable, "-c", script, json.dumps(rows), str(tmp_path / "ray"), udf_mode,
+                           document_order],
                           capture_output=True, text=True, timeout=300, env=env)
     assert done.returncode == 0, done.stderr[-2000:]
     parallel = json.loads(next(l for l in done.stdout.splitlines() if l.startswith("RESULT "))[7:])
 
     serial = P.run_two_layer_pdf(rows, str(tmp_path / "serial"), embedder=_emb, enable_ocr=False)
     assert serial["execution"] == {"runner": "python"}
-    assert parallel["execution"] == {"runner": "daft_ray", "object_partitions": 3, "udf_concurrency": 2}
+    assert parallel["execution"] == {"runner": "daft_ray", "object_partitions": 3, "udf_mode": udf_mode,
+                                     "udf_concurrency": 2 if udf_mode == "actor_pool" else None,
+                                     "document_order": document_order}
     for table, uri in serial["lance_outputs"].items():
         assert (lance.dataset(uri).to_table().to_pylist()
                 == lance.dataset(parallel["uris"][table]).to_table().to_pylist()), table
+
+
+def test_balanced_dispatch_order_matches_daft_chunks():
+    """Packed into Daft's ceil(N/P) contiguous chunks: a permutation, balanced, heaviest chunk first, short chunk last."""
+    import math
+    costs = [400, 290, 260, 220, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]
+    order = P._balanced_dispatch_order(costs, 4)
+    assert sorted(order) == list(range(len(costs)))
+    size = math.ceil(len(costs) / 4)
+    chunks = [order[k:k + size] for k in range(0, len(order), size)]
+    assert [len(c) for c in chunks] == [6, 6, 6, 3]
+    loads = [sum(costs[i] for i in c) for c in chunks]
+    assert loads[:3] == sorted(loads[:3], reverse=True)
+    assert {costs[c[0]] for c in chunks[:3]} | {costs[chunks[3][0]]} == {400, 290, 260, 220}  # one big doc per chunk
+    assert P._balanced_dispatch_order([], 4) == []
+    assert P._balanced_dispatch_order([3.0], 4) == [0]
+
+
+def test_pdf_page_count_reads_page_tree_and_zero_on_error(tmp_path):
+    pytest.importorskip("pypdfium2"); pytest.importorskip("reportlab")
+    from reportlab.pdfgen import canvas
+    path = tmp_path / "three.pdf"
+    c = canvas.Canvas(str(path))
+    for _ in range(3):
+        c.drawString(72, 720, "x"); c.showPage()
+    c.save()
+    assert P._pdf_page_count(str(path)) == 3
+    assert P._pdf_page_count(str(tmp_path / "missing.pdf")) == 0
+
+
+def test_document_order_rejects_unknown_value():
+    with pytest.raises(ValueError, match="document_order"):
+        P._process_documents_on_ray([{"sample_id": "a"}], {}, 1, 1, "process", "smallest_first")

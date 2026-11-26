@@ -87,17 +87,41 @@ def resolve_profile(host: dict[str, Any], name: str, config: dict[str, Any] | No
 
 
 def load_status(budget: dict[str, Any], logical: int, cpu_mean_pct: float) -> str:
-    """整机 CPU 考核结果。分配的核全跑满也到不了目标时是不可达，不算未达标。"""
+    """整机 CPU 考核结果。2026-11-19 起各档位整机 CPU 只报告、不作通过条件（load_target_pct 均为 null）；
+    保留目标值分支只为读旧配置。分配的核全跑满也到不了目标时是不可达，不算未达标。"""
     target = budget["load_target_pct"]
     if target is None:
-        return "不考核"
+        return f"只报告：整机 CPU 均值 {cpu_mean_pct:.1f}%（不作通过条件）"
     if budget["ray_cpus"] / logical * 100 < target:
         return "不可达"
     return "达标" if cpu_mean_pct >= target else "未达标"
 
 
+def _cpulist(text: str) -> list[int]:
+    out: list[int] = []
+    for part in text.strip().split(","):
+        if part:
+            lo, _, hi = part.partition("-")
+            out.extend(range(int(lo), int(hi or lo) + 1))
+    return out
+
+
+def _l3_group(path: str) -> int | None:
+    """First CPU of the L3 (last-level) cache this logical CPU shares; None when sysfs does not expose it."""
+    for index in sorted(glob.glob(f"{path}/cache/index[0-9]*")):
+        try:
+            with open(f"{index}/level", encoding="ascii") as f:
+                if f.read().strip() != "3":
+                    continue
+            with open(f"{index}/shared_cpu_list", encoding="ascii") as f:
+                return min(_cpulist(f.read()))
+        except (OSError, ValueError):
+            continue
+    return None
+
+
 def read_topology() -> list[dict[str, int]]:
-    """每个逻辑核的路、物理核、NUMA 节点。"""
+    """每个逻辑核的路、物理核、NUMA 节点与所属 L3 共享范围（取该范围的第一个逻辑核编号）。"""
     out = []
     for path in glob.glob("/sys/devices/system/cpu/cpu[0-9]*"):
         cpu = int(re.search(r"(\d+)$", path).group(1))
@@ -106,17 +130,37 @@ def read_topology() -> list[dict[str, int]]:
         with open(f"{path}/topology/core_id", encoding="ascii") as f:
             core = int(f.read())
         nodes = glob.glob(f"{path}/node[0-9]*")
-        out.append({"cpu": cpu, "package": package, "core": core,
-                    "node": int(re.search(r"(\d+)$", nodes[0]).group(1)) if nodes else 0})
+        item = {"cpu": cpu, "package": package, "core": core,
+                "node": int(re.search(r"(\d+)$", nodes[0]).group(1)) if nodes else 0}
+        l3 = _l3_group(path)
+        if l3 is not None:
+            item["l3"] = l3
+        out.append(item)
     return out
 
 
+def _interleave_l3(cores: list[dict[str, int]]) -> list[int]:
+    """One node's physical cores ordered so that consecutive picks rotate over its L3 domains (CCD / cluster)."""
+    groups: dict[int, list[int]] = {}
+    for item in cores:
+        groups.setdefault(item.get("l3", -1), []).append(item["cpu"])
+    queues = [sorted(g) for _, g in sorted(groups.items(), key=lambda kv: min(kv[1]))]
+    order: list[int] = []
+    while any(queues):
+        for queue in queues:
+            if queue:
+                order.append(queue.pop(0))
+    return order
+
+
 def select_physical_cores(count: int, topology: list[dict[str, int]]) -> list[int]:
-    """每个物理核取一个逻辑核，在 NUMA 节点间均匀分布，让内存也能分到各节点。"""
-    by_node: dict[int, dict[tuple[int, int], int]] = {}
+    """每个物理核取一个逻辑核（编号最小的 SMT 兄弟），在 NUMA 节点间均匀分布，让内存也能分到各节点；
+    节点内再在各 L3 共享范围（AMD 的 CCD、鲲鹏的 cluster 等，按 sysfs 实际缓存拓扑）间轮流选取，
+    使每个 L3 用到的核数尽量相同。sysfs 不提供 L3 信息时按编号顺序选取。"""
+    by_node: dict[int, dict[tuple[int, int], dict[str, int]]] = {}
     for item in sorted(topology, key=lambda x: x["cpu"]):
-        by_node.setdefault(item["node"], {}).setdefault((item["package"], item["core"]), item["cpu"])
-    queues = [list(cores.values()) for _, cores in sorted(by_node.items())]
+        by_node.setdefault(item["node"], {}).setdefault((item["package"], item["core"]), item)
+    queues = [_interleave_l3(list(cores.values())) for _, cores in sorted(by_node.items())]
     picked: list[int] = []
     while len(picked) < count and any(queues):
         for queue in queues:
@@ -125,6 +169,17 @@ def select_physical_cores(count: int, topology: list[dict[str, int]]) -> list[in
     if len(picked) < count:
         raise ValueError(f"物理核不足：需要 {count}，本机 {len(picked)}")
     return sorted(picked)
+
+
+def l3_usage(cpus: list[int], topology: list[dict[str, int]] | None = None) -> dict[str, int]:
+    """How many selected CPUs fall into each L3 domain ("l3@<first cpu>"), for the launch record."""
+    topology = read_topology() if topology is None else topology
+    group = {t["cpu"]: t.get("l3") for t in topology}
+    out: dict[str, int] = {}
+    for cpu in cpus:
+        key = f"l3@{group.get(cpu)}" if group.get(cpu) is not None else "l3@unknown"
+        out[key] = out.get(key, 0) + 1
+    return dict(sorted(out.items(), key=lambda kv: int(kv[0][3:]) if kv[0][3:].isdigit() else 1 << 30))
 
 
 def pinned_cpus(budget: dict[str, Any], topology: list[dict[str, int]] | None = None) -> list[int] | None:
@@ -195,9 +250,15 @@ def profile_partitions(units: int) -> int | None:
 
 
 def udf_concurrency_for(pools: int, rows: int | None = None) -> int | None:
-    """每个 UDF 的实例数。actor 总数不超过 udf_actors_total，否则 actor 抢不到核会启动超时；也不超过输入行数。"""
+    """每个 UDF 的实例数。actor 总数不超过 udf_actors_total，否则 actor 抢不到核会启动超时；也不超过输入行数。
+
+    池数本身超过 actor 预算时，每个池至少 1 个 actor 都会超预算（实测 smoke 4 核 / 9 个 mapper 池
+    会占满全部 CPU，Daft 数据任务无法调度而 actor 就绪超时）。此时关闭 actor 并发，退回无状态 UDF。
+    """
     total = profile_parallelism().get("udf_actors_total")
     if not total or pools < 1:
+        return None
+    if pools > total:
         return None
     concurrency = max(1, total // pools)
     return min(concurrency, rows) if rows else concurrency
@@ -242,15 +303,18 @@ def record_primary_runtime(stage: str, *, require_daft: bool = True) -> dict[str
         import daft
         if daft.get_or_create_runner().name != "ray":
             raise RuntimeError(f"{stage}: primary launch fell back to local execution")
-    from runner.primary_launch import THREAD_ENV
-    threads = {key: os.environ.get(key) for key in THREAD_ENV}
-    if any(value != str(primary["worker_library_threads"]) for value in threads.values()):
+    from runner.primary_launch import RECORDED_THREAD_ENV
+    threads = {key: os.environ.get(key) for key in RECORDED_THREAD_ENV}
+    expected = primary.get("thread_env") or {}
+    if any(threads.get(key) != value for key, value in expected.items()):
         raise RuntimeError(f"{stage}: thread environment changed after launch: {threads}")
     actual_affinity = sorted(os.sched_getaffinity(0))
     if not set(actual_affinity) <= set(primary["cpu_affinity"]):
         raise RuntimeError(f"{stage}: CPU affinity widened outside the primary budget")
     record = {"stage": stage, "pid": os.getpid(), "ray_cpus": actual, "daft_ray": require_daft,
-              "thread_env": threads, "cpu_affinity": actual_affinity}
+              "thread_policy": primary.get("thread_policy"), "cpu_binding": primary.get("cpu_binding"),
+              "thread_env": threads, "cpu_affinity": actual_affinity,
+              "process_threads": len(os.listdir("/proc/self/task"))}
     directory = Path(primary["receipt_dir"])
     directory.mkdir(parents=True, exist_ok=True)
     (directory / f"{stage}-{os.getpid()}.json").write_text(json.dumps(record, indent=2))

@@ -7,5 +7,34 @@
   "worker_library_threads_per_slot": 1,
   "parallelism": "derive partitions and actor pool total from the selected CPU budget; cap by available input units, never use barrier_n1_v1 in this launcher",
   "native_vector": "Ray reserves the selected job CPU budget; Lance per-tier cgroups/cpuset and explicit native pools still govern each measurement. Sequential latency and concurrent QPS are separate passes.",
-  "legacy": "No task defaults or historical group membership is changed by this policy. Resource changes are recorded as a new launch profile, never retroactively applied to old results."
+  "legacy": "No task defaults or historical group membership is changed by this policy. Resource changes are recorded as a new launch profile, never retroactively applied to old results.",
+  "launch_profile_version": 2,
+  "profiles": {
+    "smoke": {
+      "thread_policy": "controlled",
+      "cpu_binding": "job_shared_range",
+      "report_table": "smoke"
+    },
+    "cross_arch": {
+      "thread_policy": "controlled",
+      "cpu_binding": "job_shared_physical_range",
+      "report_table": "equal_resource"
+    },
+    "machine_max": {
+      "thread_policy": "controlled",
+      "cpu_binding": "none",
+      "report_table": "machine_capacity"
+    },
+    "oob": {
+      "thread_policy": "library_default",
+      "cpu_binding": "none",
+      "report_table": "out_of_box"
+    }
+  },
+  "controlled_thread_pools": {
+    "LANCE_CPU_THREADS": "1",
+    "_LANCE_IO_THREADS": "not set (library default, recorded): LANCE_IO_THREADS=1 hangs the AD rosbag ingest (local repro: unset 19 s, =1 timed out after 250 s; CPU=1 alone 18 s). Lance documents the IO default as storage-dependent (64 for cloud stores). Calibrate on the target machines; the launcher rejects values below 2.",
+    "_status": "initial values, not calibrated: each Ray worker holds one CPU slot, so the Lance compute pool follows the existing vector-bench practice of sizing it by the cores a process owns; calibrate on the target machines before fixing defaults"
+  },
+  "cpu_binding_note": "job_shared_*: the launcher restricts the whole job (raylet and every worker) to one shared CPU range; workers are NOT pinned one-to-one. Results from per-worker exclusive pinning (e.g. 2026-11-10 40-worker test) are recorded separately and not compared directly."
 }

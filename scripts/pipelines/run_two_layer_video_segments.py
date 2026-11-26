@@ -41,6 +41,8 @@ def main() -> int:
                     help="Daft fanout 并行分区数（默认 min(对象数, CPU)）；仅 --use-ray 下生效")
     ap.add_argument("--object-partitions", type=int, default=None,
                     help="对象层分区数（消 object_stage 串行地板）；仅 --use-ray 生效，默认不分区（A/B 基线）")
+    ap.add_argument("--object-order", choices=("input", "largest_first"), default="input",
+                    help="对象层派发顺序：input=表内原序；largest_first=按 ffprobe 估算的帧数×分辨率从大到小先派发（只改调度，输出按原序还原）")
     ap.add_argument("--use-ray", action="store_true",
                     help="用 RayRunner 并行 fanout（into_partitions 才真并行；默认串行 python 基线）")
     ap.add_argument("--ray-num-cpus", type=int, default=None,
@@ -142,7 +144,7 @@ def main() -> int:
         fanout_partitions=fanout_partitions, use_ray=use_ray,
         object_partitions=object_partitions,
         frames_out=args.frames_out, failures_out=args.failures_out,
-        frame_partitions=frame_partitions,
+        frame_partitions=frame_partitions, object_order=args.object_order,
     )
     # P2 shadow:对象级 fanout 策略推荐 vs 实际(观测,不改执行)。永不抛。
     import platform

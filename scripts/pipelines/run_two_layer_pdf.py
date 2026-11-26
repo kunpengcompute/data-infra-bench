@@ -54,6 +54,10 @@ def main() -> int:
     ap.add_argument("--ray-num-cpus", type=int, default=None, help="Ray 核数；固定资源的 Ray 档位下被档位覆盖")
     ap.add_argument("--object-partitions", type=int, default=None, help="文档层分区数，默认取 Ray 档位的值")
     ap.add_argument("--udf-concurrency", type=int, default=None, help="UDF 进程实例数，默认取 Ray 档位的值")
+    ap.add_argument("--udf-mode", choices=["actor_pool", "process"], default="actor_pool",
+                    help="actor_pool：常驻进程 actor 池（分区排入固定 actor）；process：无状态按分区子进程，Ray 按空闲 CPU 动态派发")
+    ap.add_argument("--document-order", choices=["input", "largest_first"], default="input",
+                    help="文档派发顺序（仅 --use-ray）：input=原序；largest_first=按页数均衡装入分区、最重分区先派发（只改调度，输出按原序还原）")
     args = ap.parse_args()
 
     from paths import resolve_data_path
@@ -99,7 +103,7 @@ def main() -> int:
     metrics = run_two_layer_pdf(
         rows, args.out_dir, chunk_size=args.chunk_size,
         ocr_dpi=args.ocr_dpi, ocr_lang=args.ocr_lang, enable_ocr=not args.no_ocr,
-        use_ray=use_ray, object_partitions=object_partitions, udf_concurrency=udf_concurrency,
+        use_ray=use_ray, object_partitions=object_partitions, udf_concurrency=udf_concurrency, udf_mode=args.udf_mode, document_order=args.document_order,
         document_batch_size=args.document_batch_size, bind_content=args.bind_content)
 
     if args.result_json:
