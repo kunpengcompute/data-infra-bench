@@ -1,6 +1,6 @@
-"""ad_index_lookup_join(P-4 反扩展修复)端到端语义 —— 需真 daft/lance，.venv 自动 skip。
+"""ad_index_lookup_join(反扩展修复)端到端语义 —— 需真 daft/lance，.venv 自动 skip。
 
-设计裁定 2026-07-22 验收：命中/未命中/文件缺失三态、输入行数==输出行数、join 模式下
+命中/未命中/文件缺失三态、输入行数==输出行数、join 模式下
 _load_nusc_index 调用次数为 0、缺索引明确失败、mapper 与 join 输出语义一致。
 """
 from __future__ import annotations

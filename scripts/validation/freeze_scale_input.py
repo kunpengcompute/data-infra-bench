@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""D4 freeze sidecar 生成器（设计裁定 2026-07-03 D4 框架第一阶段）。
+"""D4 freeze sidecar 生成器（D4 框架第一阶段）。
 
 度量一份 scale 输入（Lance/manifest/媒体目录），落 freeze sidecar：
 files/bytes/sha256 rollup/rows/partition/source·version/模态度量/溯源。scale profile

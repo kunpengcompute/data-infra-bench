@@ -115,7 +115,7 @@ def run_object_stage(
     validate_object_partitions(object_partitions)  # 负值 loud-fail,早于 read
     obj_df = daft.read_lance(objects_uri)
     rows_in = obj_df.count_rows()
-    # 对象层分区并行(设计裁定 2026-07-25 立项):让转码/缩放/探测等对象算子跨 Ray worker 并行,
+    # 对象层分区并行:让转码/缩放/探测等对象算子跨 Ray worker 并行,
     # 消 object_stage 串行地板(perf 显示 worker 空转)。Ray 下生效,NativeRunner no-op。
     # 显式 object_partitions 恒优先;否则 apply 授权时用标定 N=min(对象数,cpu)(object_partitions_media_v1),
     # apply 关 → None 保持串行基线。N=1/None → 不分区;仅分区,不改算子/转码逻辑。
@@ -148,7 +148,7 @@ def daft_fanout(
     回连 parent_id，写一张 video_frames Lance 派生表。
     返回 (seg_rows, fanout_stage_s, parallel_info)。
 
-    **真并行旋钮**（P-4：video_clip/video_vectorize 修假扫描，2026-07-22）：keyframe 抽帧是
+    **真并行旋钮**（video_clip/video_vectorize 修假扫描）：keyframe 抽帧是
     PyAV 解码密集负载——**读帧前**对视频对象 df `into_partitions`，让解码 UDF 跨分区/worker 并行。
     与 audio 同口径：`into_partitions` 只在 **RayRunner** 下真分区（NativeRunner 是 no-op，不发无效
     警告，串行诚实）；故仅 use_ray=True 才分区。parallel_info 记 requested/actual 分区数供每点校验。"""
@@ -176,7 +176,7 @@ def daft_fanout(
                 else:
                     # keyframe 抽帧=keyframe_frames 结构。apply 开且有 active keyframe 标定规则 → 用策略常数;
                     # 当前 media_fanout_video_v1 为 draft(无 keyframe scale 实测)→ resolve_fanout_default 返回 None
-                    # → 默认不额外分区(1),不臆造常数(设计裁定 2026-07-25:证据不足不伪装 derived)。
+                    # → 默认不额外分区(1),不臆造常数(证据不足不伪装 derived)。
                     from runner.parallelism_apply import resolve_fanout_default
                     from runner.ray_profile import profile_partitions
                     _rec = (profile_partitions(len(paths))
@@ -269,6 +269,6 @@ def run_two_layer_video(
         "per_parent_counts": counts,
         "segments_uri": segments_out,
         "derived_ops_deferred": derived_ran,  # 声明本轮未跑的派生层算子（如 GPU）
-        "parallel_info": parallel_info,        # fanout runner/requested/actual 分区数（P-4 修假扫描）
+        "parallel_info": parallel_info,        # fanout runner/requested/actual 分区数（修假扫描）
         "object_parallel": obj_parallel,       # 对象层 requested/actual 分区数（B3 object_stage 优化）
     }

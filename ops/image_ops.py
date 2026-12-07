@@ -10,7 +10,7 @@ import os
 from typing import Callable
 
 # 「图读不到/解不出/文件缺」是**数据/配置错误,不是合法过滤** —— 必须 **raise（loud fail）**,
-# 不能返回 False(设计裁定 2026-08-05 裁定)。只有成功读到、但不满足阈值,才返回 False。
+# 不能返回 False。只有成功读到、但不满足阈值,才返回 False。
 # 否则坏输入被当"过滤掉","0 行成功"仍被误当正常结果。
 class ImageUnreadableError(ValueError):
     """图像无法读取/解码(文件缺失/路径错/非图片)——数据错误,与"尺寸超范围"区分,必须 raise。"""
@@ -119,7 +119,7 @@ def image_dedup_key(path: str) -> str:
     """图像精确/近重复去重键 = 8x8 平均哈希(aHash，64bit)。无 imagehash 依赖，用 cv2。
 
     相同/近似图像 → 同 aHash → groupby 后保留一行。**读不到 → raise(loud fail)**:
-    旧 `ERR:<path>` 回退会让坏输入各自成键、悄悄溜过 dedup 进入后续链路(设计裁定 2026-08-05 裁定)。
+    旧 `ERR:<path>` 回退会让坏输入各自成键、悄悄溜过 dedup 进入后续链路。
     """
     import cv2
     cv2.setNumThreads(1)

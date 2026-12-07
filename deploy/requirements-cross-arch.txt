@@ -41,4 +41,4 @@ safetensors==0.8.0
 pytest==9.1.1
 py-spy==0.4.2
 # Optional: torchvision==0.27.0 scenedetect==0.7 imagededup==0.3.3.post2
-# Optional: torchcodec==0.14.0
+# Optional: torchcodec==0.14.0+cpu (pytorch CPU index; the PyPI build needs CUDA torch)

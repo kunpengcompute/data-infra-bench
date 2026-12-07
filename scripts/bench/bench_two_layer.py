@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""首轮 fair_e2e / perf 正式对比 —— audio/video 两层表（设计裁定 2026-07-03 主线）。
+"""首轮 fair_e2e / perf 正式对比 —— audio/video 两层表（主线）。
 
 用已闭环的两层链路产第一批可评审性能证据（不再补实现对称性）：
 - 每模态跑 warmup + rounds 轮，**子进程隔离每轮**（新 Daft/Ray 状态 = 公平），取分段耗时中位数；
@@ -83,7 +83,7 @@ def aggregate_rounds(records: list[dict]) -> dict:
         "daft_fanout_stage_s_median": daft_med,
         "dj_fanout_stage_s_median": dj_med,
         "derived_stage_s_median": 0.0,  # 本轮两条链派生层为空
-        # D8（设计裁定）：object stage 是 Daft 跑一次喂两侧的**共享 prep**，不得计入 DJ E2E。
+        # D8：object stage 是 Daft 跑一次喂两侧的**共享 prep**，不得计入 DJ E2E。
         # 只报真 Daft 全链 total + 跨引擎**fanout 段**对比；DJ 真 E2E 需 DJ 自己的对象层（未测）。
         "daft_total_e2e_s_median": _median(daft_total),
         "dj_scope": "fanout_only",
@@ -116,7 +116,7 @@ def _round_cmd(args, json_out: str, seg_out: str, seg_dir: str, dj_out: str) -> 
                "--task", args.task, "--objects-lance", args.objects_lance,
                "--spec", args.spec, "--segments-out", seg_out, "--dj-out", dj_out,
                "--json-out", json_out]
-        if args.use_ray:  # video 真并行抽帧（P-4 修假扫描：之前视频分支不传→改 F 无效）
+        if args.use_ray:  # video 真并行抽帧（修假扫描：之前视频分支不传→改 F 无效）
             cmd.append("--use-ray")
         if args.fanout_partitions:
             cmd += ["--fanout-partitions", str(args.fanout_partitions)]
@@ -166,7 +166,7 @@ def main() -> int:
             args.fanout_partitions = args.cpu_budget  # 切片分区 ≤ 预算
 
     spec = json.loads(args.spec)
-    engine_variant = "daft_ray" if args.use_ray else "daft_native"  # video 也认 use_ray(P-4 修假扫描)
+    engine_variant = "daft_ray" if args.use_ray else "daft_native"  # video 也认 use_ray(修假扫描)
 
     measure_records: list[dict] = []
     all_records: list[dict] = []
@@ -229,7 +229,7 @@ def main() -> int:
         "aggregate": agg,
         "gate": all_records[-1]["gate"],
         "gate_ok": all_records[-1]["gate_ok"],
-        "parallel_info": all_records[-1].get("parallel_info"),  # runner/requested/actual 分区（每点记，P-4 修假扫描）
+        "parallel_info": all_records[-1].get("parallel_info"),  # runner/requested/actual 分区（每点记，修假扫描）
         "physical_products": all_records[-1].get("physical_products"),
         "duration_parity": all_records[-1].get("duration_parity"),
         "perf_lock": perf_lock,

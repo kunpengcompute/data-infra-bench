@@ -15,18 +15,18 @@
 
 | 项 | `xarch` | `xdj` |
 |---|---|---|
-| Python | 3.11.18 | 3.10.20 |
+| Python | 3.11.18 | 3.11.18 |
 | Daft | 0.7.2 | 0.7.2 |
-| Ray | 2.48.0 | 2.55.1 |
-| Lance（`pylance`） | 8.0.1 | 7.0.0 |
+| Ray | 2.48.0 | 2.48.0 |
+| Lance（`pylance`） | 8.0.1 | 8.0.1 |
 | PyArrow | 22.0.0 | 22.0.0 |
 | NumPy | 1.26.4 | 1.26.4 |
 | Data-Juicer | 1.5.2 | 1.5.2 |
 | PyAV | 17.1.0 | 11.0.0 |
 | FFmpeg | 8.1.1 | 6.1.2 |
-| torch / torchcodec | 2.12.0 / 0.14.0 | 2.12.0 / 0.14.0 |
+| torch / torchcodec | 2.12.0+cpu / 0.14.0+cpu | 2.12.0+cpu / 0.14.0+cpu |
 
-两个环境的 PyAV 与 FFmpeg 版本由各自依赖闭包决定，不得强行统一。当前`xarch`已升级，`xdj`保留旧环境锁定记录；不要把Python3.11的依赖清单直接安装到DJ的Python3.10环境。
+两个环境的 PyAV 与 FFmpeg 版本由各自依赖闭包决定，不得强行统一；其余 Python 包 `xdj` 从 `xarch` 复制，版本相同。torch 与 torchcodec 须为 CPU 版（`+cpu`，取自 PyTorch CPU 索引）：PyPI 上的 torchcodec 按 CUDA 版 torch 编译，与 torch+cpu 同装时无法加载。
 
 ## 2. 目录与环境变量
 
@@ -37,6 +37,7 @@
 | `DATA_JUICER_MODELS_CACHE` | DJ 离线模型目录（`lid.176.bin`、KenLM、SentencePiece 等）；默认 `$VOLC_DE_BENCH_ROOT/models` |
 | `DAFT_PY` / `DJ_PY` | 两个引擎的解释器路径；不使用 `xarch` / `xdj` 环境名时设置 |
 | `PIP_ARGS` | 安装脚本的 pip 索引参数；未设置时使用阿里云 PyPI 镜像，`PIP_ARGS=` 为空时使用 pip 默认索引 |
+| `TORCH_FIND_LINKS` | 安装脚本取 CPU 版 torch / torchcodec 的位置；默认阿里云 PyTorch CPU 源，源不稳定时可指向预先下载好 wheel 的本地目录 |
 
 ## 3. 安装
 
@@ -71,7 +72,7 @@ SRC=xarch DST=xdj FORCE_RECREATE=1 bash scripts/env/setup_dj_av11_env.sh
 | 脚本 | 行为 |
 |---|---|
 | `rebuild_xarch.sh` | 创建 Python 3.11.18 环境，按锁定版本安装 Daft/Ray/Lance/DJ 适配包/媒体/PDF/向量化依赖与 conda-forge 系统工具，并自检核心版本 |
-| `setup_dj_av11_env.sh` | 以 `xarch` 的包版本为基础创建 `xdj`，替换为 `av=11.0.0` 与对应 FFmpeg，应用 DJ 音频的 torchcodec 版本补丁，并做导入自检 |
+| `setup_dj_av11_env.sh` | 以 `xarch` 的 Python 版本（须为 3.11）与包版本为基础创建 `xdj`，替换为 `av=11.0.0` 与对应 FFmpeg，固定 `selectolax==0.4.10`（DJ `clean_html_mapper` 需要），应用 DJ 音频的 torchcodec 版本补丁，并做导入自检 |
 
 ### 3.4 方式二：uv 与锁文件
 
@@ -86,7 +87,7 @@ UV_PROJECT_ENVIRONMENT=.venv-xarch uv sync --locked --python "$(command -v pytho
   --extra xarch --extra daft-vector --extra dev
 export DAFT_PY="$PWD/.venv-xarch/bin/python"
 
-conda create -n xdj -c conda-forge -y python=3.10 pip
+conda create -n xdj -c conda-forge -y python=3.11 pip
 conda install -n xdj -c conda-forge -y ffmpeg=6.1.2 pkg-config
 conda activate xdj
 PKG_CONFIG_PATH="$CONDA_PREFIX/lib/pkgconfig" \
@@ -96,6 +97,8 @@ export DJ_PY="$PWD/.venv-xdj/bin/python"
 ```
 
 可选 extra：`vision-optional`（torchvision、scenedetect、imagededup）、`video-codec`（torchcodec）。
+
+`uv.lock` 中的 torch 与 torchcodec 取自 PyPI，不是 CPU 版；`dj` extra 的 transformers / sentence-transformers 版本也与方式一构建的 `xdj` 不同。基准对比以方式一（`deploy/benchmark_env_pins.yml`）为准。
 
 ### 3.5 系统工具
 

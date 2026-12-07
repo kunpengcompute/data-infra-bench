@@ -279,7 +279,7 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--work-dir", required=True)
         if name == "prepare":
             p.add_argument("--source-dir", required=True)
-            p.add_argument("--no-hash", action="store_true", help="不计算源分片 sha256（仅开发）")
+            p.add_argument("--no-hash", action="store_true", help="不计算源文件 sha256，只核对文件头、行数与版本记录（2 亿行 fbin 约 819 GB，逐字节哈希耗时数十分钟）")
         if name == "run":
             p.add_argument("--machine", required=True)
             p.add_argument("--python", action="append", required=True, metavar="LABEL=PATH")

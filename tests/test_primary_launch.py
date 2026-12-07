@@ -237,6 +237,27 @@ def test_ads_launch_records_video_exec_and_not_exposed_knobs():
     config = A.resolve_launch(task, args)
     assert config["video_exec"]["udf_batch_size"] == 64 and config["video_exec"]["decode_threads"] == 2
     assert set(config["video_exec"]["not_exposed"]) >= {"engine_gop_concurrency", "resize_threads", "results_return"}
+    assert config["warmup"] == 0                                   # 默认不预热，行为与以前相同
+
+
+def test_ads_warmup_reaches_the_video_processing_workflow(tmp_path, capsys):
+    from runner import ad_video_launch as A
+    extra = ["--nusc-root", "raw", "--media-python", "env/bin/python", "--media-fork-root", "fork", "--official", "official.py"]
+    assert P.main(["ads", "--out-dir", str(tmp_path / "ads"), "--dry-run", "--warmup", "1", *extra]) == 0
+    command = json.loads(capsys.readouterr().out)["command"]
+    assert command[command.index("--warmup") + 1] == "1"
+    task = json.loads((P.ROOT / "tasks/pipeline_ad_video.json").read_text())
+    args = SimpleNamespace(tier=None, sample_count=None, sample_seed=None, worker_tensor_size=None, build_workers=None,
+                           rounds=None, warmup=1, ray_profile="oob", executor="ray", ray_num_cpus=8,
+                           ingest_partitions=None, partitions=None, udf_concurrency=None, udf_batch_size=None,
+                           decode_threads=None, task="t.json", nusc_root="raw", media_python="p", media_fork_root="f",
+                           official=None, fb_media_engine_path=None, media_engine_path=None, media_importer=None)
+    config = A.resolve_launch(task, args)
+    argv = A.workflow_command(config, args, tmp_path / "tables", tmp_path / "wf" / "result.json")
+    assert argv[argv.index("--warmup") + 1] == "1" and argv[argv.index("--rounds") + 1] == "1"
+    assert A.non_negative_int("0") == 0
+    with pytest.raises(argparse.ArgumentTypeError):
+        A.non_negative_int("-1")
 
 
 def test_lance_io_threads_below_two_is_rejected(monkeypatch):
@@ -296,6 +317,23 @@ def test_tuning_env_reaches_the_child_and_thread_knobs_reach_the_receipt_check()
     env = P.execution_env(budget, {"VOLC_DEDUP_NATIVE_PROPAGATION": "0", "PATH": "/bin"})
     assert env["VOLC_DEDUP_NATIVE_PROPAGATION"] == "1" and env["LANCE_CPU_THREADS"] == "40"
     assert budget["thread_env"]["LANCE_CPU_THREADS"] == "40"            # verify_runtime_receipts compares this
+
+
+def test_daft_native_threads_are_tunable_thread_knobs_capped_by_the_budget():
+    """RAYON/TOKIO=1 makes Daft's single RaySwordfishActor per node single-threaded; the knob raises both for the whole job and reaches the receipt check like the Lance thread knobs."""
+    budget = P.execution_budget("cross_arch")
+    for kind in ("text", "image", "audio", "video", "pdf", "ads"):
+        b = P.execution_budget("cross_arch")
+        tuning = P.load_tuning(kind, {"env": {"RAYON_NUM_THREADS": 168, "TOKIO_WORKER_THREADS": 168}}, b)
+        P.apply_tuning(["python", "--cluster_profile", "{}"], kind, tuning, b)
+        assert b["thread_env"]["RAYON_NUM_THREADS"] == "168" and b["thread_env"]["TOKIO_WORKER_THREADS"] == "168"
+        assert "RAYON_NUM_THREADS" not in b["tuning_env"]
+        env = P.execution_env(b, {"RAYON_NUM_THREADS": "1", "PATH": "/bin"})
+        assert env["RAYON_NUM_THREADS"] == "168" and env["OMP_NUM_THREADS"] == "1"
+    with pytest.raises(ValueError, match="exceeds"):
+        P.load_tuning("text", {"env": {"RAYON_NUM_THREADS": 169}}, budget)
+    with pytest.raises(ValueError, match="cannot tune"):
+        P.load_tuning("vector", {"env": {"RAYON_NUM_THREADS": 8}}, budget)
 
 
 @pytest.mark.parametrize("kind, tuning, message", [

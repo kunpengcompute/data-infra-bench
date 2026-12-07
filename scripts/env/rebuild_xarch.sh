@@ -14,11 +14,14 @@
 #   ENV_NAME=xarch2 bash scripts/env/rebuild_xarch.sh # 换名（先建新的验通再切，不动现有 xarch）
 #
 # pip 索引：默认阿里云 PyPI 镜像；设置 PIP_ARGS 覆盖（PIP_ARGS= 为空时使用 pip 默认索引）。
+# torch / torchcodec 的 CPU 版取自 TORCH_FIND_LINKS（默认阿里云 pytorch CPU 源）；该源常断流时，
+# 先把 torch-2.12.0+cpu 与 torchcodec-0.14.0+cpu 的 wheel 下到本地目录，再设 TORCH_FIND_LINKS=<目录>。
 # ============================================================
 set -uo pipefail
 
 ENV_NAME="${ENV_NAME:-xarch}"
 PY_VER="${PY_VER:-3.11.18}"
+TORCH_FIND_LINKS="${TORCH_FIND_LINKS:-https://mirrors.aliyun.com/pytorch-wheels/cpu/}"
 if [[ -v PIP_ARGS ]]; then read -r -a PIP_ARGS <<< "$PIP_ARGS"; else PIP_ARGS=(-i https://mirrors.aliyun.com/pypi/simple/ --trusted-host mirrors.aliyun.com); fi
 
 echo "[rebuild-xarch] env=$ENV_NAME python=$PY_VER arch=$(uname -m)"
@@ -132,8 +135,10 @@ set +e
 # imagededup/scenedetect 不装：代码未使用；它们会拉入不匹配的 torchvision，并把 opencv 降到 4.11。
 
 # ---- 向量化栈 ----
-# 版本按 x86 freeze 真实值：transformers 4.49.0 / sentence-transformers 4.1.0 / torchcodec 0.14.0
+# 版本按 x86 freeze 真实值：transformers 4.49.0 / sentence-transformers 4.1.0 / torchcodec 0.14.0+cpu
 # （torchcodec 0.14.0 与当前 xarch/xdj 及 requirements 统一；st 非 5.x）。
+# torchcodec 必须用 CPU 版：PyPI 的 torchcodec 按 CUDA 版 torch 编译（链接 libnvrtc/libtorch_cuda），
+# 与 torch+cpu 同装时 `import torchcodec.decoders` 报 "Could not load libtorchcodec"。
 #
 # ⚠️ 拆成两段装：把 torchcodec 和 torch/transformers/st 合成一条
 # pip 时，aarch64 上 torchcodec 常解不动/装失败 → 整条 `||` 走 WARN 分支，连带 transformers/
@@ -143,7 +148,7 @@ set +e
 # best-effort，失败不牵连文本向量化。
 echo "[rebuild-xarch] 安装文本向量化栈（torch/transformers/st，vectorize 必需）..."
 # 用 CPU 版 torch：GPU 环节均为占位，默认 wheel 在 ARM/x86 都会带约 2.9 GB 的 NVIDIA 库。
-python -m pip install "${PIP_ARGS[@]}" -f https://mirrors.aliyun.com/pytorch-wheels/cpu/ \
+python -m pip install "${PIP_ARGS[@]}" -f "$TORCH_FIND_LINKS" \
   "torch==2.12.0+cpu" \
   transformers==4.49.0 \
   sentence-transformers==4.1.0 \
@@ -151,7 +156,7 @@ python -m pip install "${PIP_ARGS[@]}" -f https://mirrors.aliyun.com/pytorch-whe
   || echo "[rebuild-xarch][WARN] 文本向量化栈安装失败——vectorize 会 fail；自检会红着脸报错(非静默)。"
 
 echo "[rebuild-xarch] 安装 torchcodec（仅 video 解码用，aarch64 易失败，best-effort）..."
-python -m pip install "${PIP_ARGS[@]}" torchcodec==0.14.0 \
+python -m pip install "${PIP_ARGS[@]}" -f "$TORCH_FIND_LINKS" --no-deps "torchcodec==0.14.0+cpu" \
   || echo "[rebuild-xarch][WARN] torchcodec 装失败——video 解码路径受影响，文本 vectorize 不受影响。"
 
 # ---- 系统工具（跟 PyAV 分开装，避免 solver 冲突；best-effort）----
@@ -162,7 +167,8 @@ conda install -n "$ENV_NAME" -c conda-forge -y \
 
 # ---- 自检：版本必须对齐 x86 ----
 echo "[rebuild-xarch] ===== 版本自检 ====="
-python - <<'PY'
+# 运行入口把环境 lib 放在 LD_LIBRARY_PATH 最前，自检同样设置（torchcodec 要找本环境 FFmpeg 的 libav*）
+LD_LIBRARY_PATH="$CONDA_PREFIX/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" python - <<'PY'
 import importlib, sys
 want = {"daft": "0.7.2", "ray": "2.48.0", "lance": "8.0.1", "pyarrow": "22.0.0", "numpy": "1.26.4"}
 ok = True
@@ -188,6 +194,22 @@ try:
     assert hasattr(av, "open"), "PyAV 缺 av.open"
 except Exception as e:
     print(f"  PyAV av.open 检查失败: {e}"); ok = False
+# torchcodec 可选（未装不判失败）；装了就必须能加载，CUDA 版与 torch+cpu 同装会在这里报错。
+import importlib.metadata as _md
+try:
+    _tc = _md.version("torchcodec")
+except _md.PackageNotFoundError:
+    _tc = None
+if _tc is None:
+    print(f"  {'torchcodec':22} 未安装（可选）")
+else:
+    try:
+        from torchcodec.decoders import AudioDecoder  # noqa: F401
+        flag = "" if _tc.endswith("+cpu") else "  ❌ 须为 CPU 版（+cpu）"
+        ok = ok and not flag
+        print(f"  {'torchcodec':22} {_tc}{flag}")
+    except Exception as e:
+        print(f"  {'torchcodec':22} {_tc} 加载失败: {type(e).__name__}  ❌ 须为 CPU 版（+cpu）"); ok = False
 print("[rebuild-xarch]", "✅ 核心版本对齐 x86，可跑 benchmark" if ok else "❌ 有不对齐/缺失，见上方 ❌")
 sys.exit(0 if ok else 1)
 PY

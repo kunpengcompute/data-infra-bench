@@ -996,3 +996,14 @@ def test_orchestrate_rejects_empty_or_partial_plans(tmp_path):
         vrun.orchestrate(pythons={"V0": "p0", "V2": "p2"}, **{**kw, "machine": "epyc9654"})
     with pytest.raises(RuntimeError, match="不在本机计划内"):
         vrun.orchestrate(pythons={"V0": "p0"}, only_configs=["IVF_RQ_b1_pca256"], **kw)
+
+
+def test_pilot_declares_the_formal_operators_and_tiers():
+    """Pilot 曾缺算子声明（统一入口判"声明≠执行"，跑完仍记失败），档位也停在 R1+R2 / R1 建索引。"""
+    import json
+    from pathlib import Path
+    tasks = Path(__file__).resolve().parents[1] / "tasks"
+    pilot = json.loads((tasks / "pipeline_lance_vector_search_pilot.json").read_text(encoding="utf-8"))
+    formal = json.loads((tasks / "pipeline_lance_vector_search_v1.json").read_text(encoding="utf-8"))
+    assert pilot["pipeline"] == formal["pipeline"]
+    assert (pilot["tiers"], pilot["build_tier"]) == (formal["tiers"], formal["build_tier"]) == (["R1"], "B")

@@ -40,6 +40,7 @@ def main() -> int:
     ap.add_argument("--udf-batch-size", type=int, default=64)
     ap.add_argument("--batches-per-query", type=int, default=1)
     ap.add_argument("--rounds", type=int, default=1)
+    ap.add_argument("--warmup", type=int, default=0, help="计时轮之前的预热轮（不计时、不进结果）")
     ap.add_argument("--compare", action="append", default=[], help="name=<ad_video_target_results.lance>，可多次")
     ap.add_argument("--ffmpeg", default="ffmpeg")
     args = ap.parse_args()
@@ -69,7 +70,7 @@ def main() -> int:
     compare = dict(x.split("=", 1) for x in args.compare)
     report = run_b1c_candidate(frozen["frames_uri"], frozen["streams_uri"], args.out_dir, ingest_result=ingest,
                                requests=reqs, official_path=args.official, exec_config=cfg, fps=int(fps),
-                               rounds=args.rounds, stream_root=args.stream_root, compare_results=compare,
+                               rounds=args.rounds, warmup=args.warmup, stream_root=args.stream_root, compare_results=compare,
                                ffmpeg=args.ffmpeg)
     Path(args.result_json).parent.mkdir(parents=True, exist_ok=True)
     Path(args.result_json).write_text(json.dumps(report, ensure_ascii=False, indent=2, default=str), encoding="utf-8")

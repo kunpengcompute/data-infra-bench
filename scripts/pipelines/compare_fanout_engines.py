@@ -126,7 +126,7 @@ def main() -> int:
     from runner.two_layer import segment_rows_by_parent
     from runner.two_layer_pipeline import daft_fanout, run_object_stage
 
-    # 容差 profile（设计裁定 2026-07-03 ratify）：未显式传 --tolerance 时按 spec 取默认
+    # 容差 profile：未显式传 --tolerance 时按 spec 取默认
     # （keyframe→1+reason、plannable→0）；显式传则覆盖。
     prof_tol, prof_reason = resolve_compare_tolerance(spec)
     tolerance = prof_tol if args.tolerance is None else args.tolerance
@@ -228,7 +228,7 @@ def main() -> int:
             "tolerance_pass_count": cmp["tolerance_pass_count"],
             "tolerance": cmp["tolerance"], "tolerance_reason": cmp["tolerance_reason"],
             "diff_samples": cmp["diff_samples"], "gate": gate, "gate_ok": gate_ok,
-            "parallel_info": parallel_info,          # runner/requested/actual 分区数（P-4 修假扫描）
+            "parallel_info": parallel_info,          # runner/requested/actual 分区数（修假扫描）
             "engine_variant": "daft_ray" if args.use_ray else "daft_native",
         }
         Path(args.json_out).parent.mkdir(parents=True, exist_ok=True)

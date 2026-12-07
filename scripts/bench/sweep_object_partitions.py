@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""对象层分区并行 N-sweep（B3 标定，设计裁定 2026-07-25）——找 object_stage 的平台/回落点。
+"""对象层分区并行 N-sweep（B3 标定）——找 object_stage 的平台/回落点。
 
 对单一模态扫 object_partitions ∈ 网格（默认 1/8/16/32/64/96），每个 N 跑 warmup+rounds 轮、
 **子进程隔离每轮**（新 Daft/Ray 状态 = 公平），取 object_stage_s 中位数；只测对象层这一段。
 
-为什么 skip-DJ / curve 模式：object_stage 是 Daft 跑一次喂两侧的**共享 prep**（设计 D8），
+为什么 skip-DJ / curve 模式：object_stage 是 Daft 跑一次喂两侧的**共享 prep**，
 DJ 不跑它，故标定对象层分区与 DJ 对比无关——只需 Daft 侧 object_stage_s 随 N 的曲线。
 
 只观测、不改默认：本脚本不写策略配置、不硬编任何 N 为默认。产出曲线交由人判读平台/回落点，

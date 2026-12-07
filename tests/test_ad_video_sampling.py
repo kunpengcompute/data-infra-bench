@@ -169,3 +169,15 @@ def test_video_processing_metrics_use_one_percentile_definition_for_all_routes()
     assert m["rounds_wall_s"] == [0.5, 0.3]
     assert m["batch_wall_s_p50"] == 0.2 and m["batch_wall_s_p90"] == 0.3     # 0 batch 的窗口不进每 batch 统计
     assert video_processing_metrics([]) is None and video_processing_metrics(None) is None
+
+
+def test_window_batches_cap_large_tiers_at_calibrated_window():
+    """s100 一个窗口 15000 批（约 730 GB 张量）撑爆 object store：默认按 1500 批一个窗口。"""
+    from scripts.pipelines.run_ad_video_sampling_candidate import WINDOW_BATCHES, window_batches
+    assert WINDOW_BATCHES == 1500
+    assert window_batches(15000) == 1500          # s100：10 个窗口
+    assert window_batches(1500) == 1500           # s10：与校准相同，一个窗口
+    assert window_batches(12) == 12
+    assert window_batches(15000, 16) == 16        # 显式给出时照用
+    with pytest.raises(ValueError):
+        window_batches(15000, 0)

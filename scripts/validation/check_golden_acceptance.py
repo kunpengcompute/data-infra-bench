@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Golden acceptance gate（设计裁定 2026-07-03 裁定③）：core pipeline 按业务产物验收。
+"""Golden acceptance gate：core pipeline 按业务产物验收。
 
 通用 gate，标准在 configs/golden_acceptance.json。两种模式：
 - **dry**（无 --result-json）：contract 结构自检 + core pipeline 不含 stub（复用 op_source_policy）。

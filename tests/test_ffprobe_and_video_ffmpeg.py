@@ -53,3 +53,27 @@ def test_video_find_ffmpeg_reaches_parity(tmp_path, monkeypatch):
     assert vo._find_ffmpeg() == ffmpeg
     # 与 audio 侧同源，两者应给出一致结果
     assert vo._find_ffmpeg() == ao._find_ffmpeg()
+
+
+def test_scene_detection_survives_non_utf8_metadata(tmp_path):
+    """视频元数据里有 GBK 标题，场景检测按 UTF-8 严格解码 ffmpeg 输出时报错，整批中断。
+    输出解码改为替换非法字节后，结果与无元数据的同一视频相同。"""
+    import subprocess
+
+    import pytest
+    try:
+        ffmpeg = vo._find_ffmpeg()
+    except Exception:
+        pytest.skip("ffmpeg not available")
+
+    def make(path, metadata: bytes | None):
+        cmd = [ffmpeg.encode(), b"-v", b"error", b"-y", b"-f", b"lavfi", b"-i",
+               b"testsrc=duration=2:size=160x120:rate=10"]
+        cmd += [b"-metadata", b"title=" + metadata] if metadata else []
+        r = subprocess.run(cmd + [b"-c:v", b"libx264", str(path).encode()], capture_output=True)
+        if r.returncode:
+            pytest.skip("ffmpeg cannot encode the test clip")
+        return str(path)
+    plain = make(tmp_path / "plain.mp4", None)
+    gbk = make(tmp_path / "gbk.mp4", "中文标题".encode("gbk"))
+    assert vo._detect_scene_times(gbk, 0.3) == vo._detect_scene_times(plain, 0.3)

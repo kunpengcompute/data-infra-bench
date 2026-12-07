@@ -1,6 +1,6 @@
 """两层 PDF pipeline —— 深度 Golden 合同（T0+T1）产物 runner。
 
-定稿合同：configs/golden_acceptance.json（设计 8082981）。把 PDF 从单列字符串
+定稿合同：configs/golden_acceptance.json。把 PDF 从单列字符串
 链升级为**文档对象层 + 多物理表**：
 
     media_objects → pdf_pages → pdf_blocks
@@ -21,6 +21,7 @@ import json
 import os
 import time
 from pathlib import Path
+from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
 # ---- 枚举/常量（与 configs/golden_acceptance.json §9 一致）----
@@ -193,6 +194,7 @@ def assemble_document(
     doc_failure: Mapping[str, Any] | None,
     embedder: Callable[[str], list[float]],
     chunk_size: int = DEFAULT_CHUNK_SIZE,
+    chunker: Callable[..., list[dict]] | None = None,
 ) -> dict[str, list[dict]]:
     """把一份 PDF 的抽取结果组装成 6 表行。
 
@@ -255,7 +257,7 @@ def assemble_document(
         blocks.extend(page_blocks)
 
         # T2：pdf_tables（每张表一行，cells_json 保原始 null；无表页零行不失败）。
-        # 检测/解析异常 → page 级 table_extract_failed（设计 C4 裁定），不影响文本/块/chunk。
+        # 检测/解析异常 → page 级 table_extract_failed（C4 口径），不影响文本/块/chunk。
         if pe.get("table_error"):
             failures.append({
                 "failure_id": failure_id_of("page", page_id, "table_extract_failed"),
@@ -274,7 +276,7 @@ def assemble_document(
     # chunk：跨页按文档阅读顺序（page_index → 页内 block_index）
     doc_ordered_blocks.sort(key=lambda x: (x["_p"], x["_b"]))
     chunks: list[dict] = []
-    for ci, ch in enumerate(chunk_blocks(doc_ordered_blocks, chunk_size)):
+    for ci, ch in enumerate((chunker or chunk_blocks)(doc_ordered_blocks, chunk_size)):
         chunk_id = chunk_id_of(object_id, ci)
         try:
             vec = embedder(ch["text"])
@@ -403,13 +405,26 @@ def _extract_page_tables(page) -> tuple[list[dict], str | None]:
     return out, None
 
 
+def _close_quietly(pdf) -> None:
+    """close() rebuilds the page list and raises again on the same page; release the file handle regardless."""
+    try:
+        pdf.close()
+    except Exception:  # noqa: BLE001 - the document's failure is already recorded
+        stream = getattr(pdf, "stream", None)
+        if stream is not None and not getattr(pdf, "stream_is_external", False):
+            stream.close()
+
+
 def extract_pdf_document(pdf_path: str, *, ocr_dpi: int = 150, ocr_lang: str = "eng",
-                         enable_ocr: bool = True) -> tuple[list[dict] | None, dict | None]:
+                         enable_ocr: bool = True, ops: "PdfOps | None" = None,
+                         ) -> tuple[list[dict] | None, dict | None]:
     """真实抽取一份 PDF → (page_extractions, doc_failure)。
 
     doc_failure 非 None 时 page_extractions=None（file_missing/pdf_open_failed，零页）。
     每页：先文本层；文本层空且 enable_ocr → OCR 带坐标块兜底。
+    页级三个算子（文本层 / 表格 / OCR）取自 ops（由 bind_pdf_pipeline 从注册表绑定）；不给时用默认实现。
     """
+    ops = ops or PdfOps()
     if not pdf_path or not os.path.exists(pdf_path):
         return None, {"failure_code": "file_missing", "stage": "open", "detail": f"path not found: {pdf_path}"}
     try:
@@ -421,19 +436,28 @@ def extract_pdf_document(pdf_path: str, *, ocr_dpi: int = 150, ocr_lang: str = "
         pdf = pdfplumber.open(pdf_path)
     except Exception as ex:
         return None, {"failure_code": "pdf_open_failed", "stage": "open", "detail": f"{type(ex).__name__}: {ex}"}
+    try:
+        # pdfplumber builds every Page when .pages is first read; a page it cannot build (e.g. MediaBox missing
+        # and not inherited: TypeError in _normalize_box) leaves no page to process,
+        # so the document cannot be opened and is recorded as such instead of failing the whole batch.
+        pages = list(pdf.pages)
+    except Exception as ex:
+        _close_quietly(pdf)
+        return None, {"failure_code": "pdf_open_failed", "stage": "open",
+                      "detail": f"page tree: {type(ex).__name__}: {ex}"}
     page_exts: list[dict] = []
     try:
-        for pidx, page in enumerate(pdf.pages):
+        for pidx, page in enumerate(pages):
             pw, ph = float(page.width), float(page.height)
-            body_blocks = _extract_text_layer_blocks(page)
+            body_blocks = ops.page_text(page)
             body_text = "\n".join(b["text"] for b in body_blocks).strip()
-            page_tables, table_error = _extract_page_tables(page)
+            page_tables, table_error = ops.page_tables(page)
             pe: dict[str, Any] = {"page_index": pidx, "width": pw, "height": ph,
                                   "body_text": body_text, "ocr_text": "", "ocr_available": True,
                                   "render_ok": True, "blocks": body_blocks,
                                   "tables": page_tables, "table_error": table_error}
             if not body_text and enable_ocr:  # 扫描件：OCR 兜底
-                ocr_blocks, ocr_status = _ocr_page_blocks(pdf_path, pidx, pw, ph, dpi=ocr_dpi, lang=ocr_lang)
+                ocr_blocks, ocr_status = ops.page_ocr(pdf_path, pidx, pw, ph, dpi=ocr_dpi, lang=ocr_lang)
                 pe["ocr_text"] = "\n".join(b["text"] for b in ocr_blocks).strip()
                 pe["blocks"] = ocr_blocks
                 pe["ocr_available"] = ocr_status != "unavailable"
@@ -510,10 +534,81 @@ def write_pdf_table(rows: list[Mapping[str, Any]], uri: str, table: str, *, mode
 # ============================================================================
 # 编排：run_two_layer_pdf —— 产 6 表 + golden run_result
 # ============================================================================
-def _default_embedder(text: str) -> list[float]:
-    """默认真实 MiniLM-384 句向量（core 向量必真，缺库/模型 loud fail，非 stub）。"""
-    from ops.vectorize_ops import dj_bge_vectorize_vec
-    return dj_bge_vectorize_vec(text, dim=DEFAULT_EMBED_DIM)
+# ============================================================================
+# 算子绑定：task 声明 → 注册表实现（runner/op_ledger.py 记录声明 = 执行）
+# ============================================================================
+@dataclass(frozen=True)
+class PdfOps:
+    """一次运行绑定的 PDF 算子实现（模块级函数，可随 Ray UDF 闭包按引用序列化）。"""
+
+    page_text: Callable[..., list[dict]] = _extract_text_layer_blocks
+    page_ocr: Callable[..., tuple[list[dict], str]] = _ocr_page_blocks
+    page_tables: Callable[..., tuple[list[dict], str | None]] = _extract_page_tables
+    chunker: Callable[..., list[dict]] = chunk_blocks
+    write_table: Callable[..., None] = write_pdf_table
+
+
+# 没有 task 的调用（旧脚本、单测）按这条默认声明执行，与 tasks/pipeline_pdf_full_min_v1.json 的算子链相同。
+DEFAULT_PDF_PIPELINE: tuple[dict[str, Any], ...] = (
+    {"dj_ops": "pdf_parse_mapper", "category": "mapper"},
+    {"dj_ops": "pdf_ocr_mapper", "category": "mapper"},
+    {"dj_ops": "pdf_table_extract_mapper", "category": "mapper"},
+    {"dj_ops": "text_chunk_mapper", "category": "mapper", "params": {"chunk_size": DEFAULT_CHUNK_SIZE}},
+    {"dj_ops": "bge_vectorize_mapper", "category": "mapper", "params": {"dim": DEFAULT_EMBED_DIM}},
+    {"dj_ops": "write_lance", "category": "sink"},
+)
+PDF_RUNNER_OPS = frozenset(s["dj_ops"] for s in DEFAULT_PDF_PIPELINE)
+
+
+def _bound_embedder(fn: Callable[..., list[float]], params: Mapping[str, Any]) -> Callable[[str], list[float]]:
+    """向量化实现绑定声明参数（dim / model_name / normalize）；emit_vector 等 sink 侧参数不传给模型。
+
+    默认实现是真实 MiniLM-384 句向量（ops.vectorize_ops.dj_bge_vectorize_vec，缺库/模型 loud fail，非 stub）。"""
+    import functools
+
+    kw = {k: params[k] for k in ("dim", "model_name", "normalize") if k in params}
+    kw.setdefault("dim", DEFAULT_EMBED_DIM)
+    return functools.partial(fn, **kw)
+
+
+def bind_pdf_pipeline(pipeline: Sequence[Mapping[str, Any]] | None = None, *, task_id: str | None = None,
+                      embedder: Callable[[str], list[float]] | None = None, chunk_size: int | None = None,
+                      enable_ocr: bool = True):
+    """把声明的 PDF 算子链绑定到注册表实现，返回 (ops, embedder, chunk_size, ledger)。
+
+    绑定顺序 = 执行器的数据流顺序：页文本层 → OCR 兜底 → 表格 → 分块 → 向量化 → 写表。
+    调用方显式传 embedder（单测替身）时记为 variant=caller；显式 chunk_size 须与声明一致。
+    """
+    from registry import step_dj_ops
+    from runner.op_ledger import OperatorDeclarationError, OperatorLedger, _origin_of
+
+    if pipeline is not None:
+        declared = [dict(s) for s in pipeline]
+    else:  # 无 task：默认声明，分块大小取调用方给的值
+        declared = [dict(s) for s in DEFAULT_PDF_PIPELINE]
+        declared[3] = {**declared[3], "params": {"chunk_size": int(chunk_size or DEFAULT_CHUNK_SIZE)}}
+    unknown = [step_dj_ops(s) for s in declared if step_dj_ops(s) not in PDF_RUNNER_OPS]
+    if unknown:
+        raise OperatorDeclarationError(f"PDF 两层执行器不支持声明的算子 {unknown}")
+    ledger = OperatorLedger(declared, runner="two_layer_pdf", task_id=task_id,
+                            declared_by="task" if pipeline is not None else "runner_default")
+    params = {step_dj_ops(s): dict(s.get("params") or {}) for s in declared}
+    page_text = ledger.resolve("pdf_parse_mapper", "pdf_page")
+    page_ocr = ledger.resolve("pdf_ocr_mapper", "pdf_page") if enable_ocr else _ocr_page_blocks
+    page_tables = ledger.resolve("pdf_table_extract_mapper", "pdf_page")
+    chunker = ledger.resolve("text_chunk_mapper", "pdf_document")
+    declared_chunk = int(params.get("text_chunk_mapper", {}).get("chunk_size", DEFAULT_CHUNK_SIZE))
+    if chunk_size is not None and int(chunk_size) != declared_chunk:
+        raise ValueError(f"--chunk-size {chunk_size} 与声明的 text_chunk_mapper.chunk_size {declared_chunk} 不一致")
+    if embedder is None:
+        embedder = _bound_embedder(ledger.resolve("bge_vectorize_mapper", "pdf_document"),
+                                   params.get("bge_vectorize_mapper", {}))
+    else:
+        ledger.bind_declared("bge_vectorize_mapper", "pdf_document", _origin_of(embedder), variant="caller")
+    write_table = ledger.resolve("write_lance", "pdf_tables")
+    ops = PdfOps(page_text=page_text, page_ocr=page_ocr, page_tables=page_tables, chunker=chunker,
+                 write_table=write_table)
+    return ops, embedder, declared_chunk, ledger
 
 
 def _out_uri(out_dir: str, table: str) -> str:
@@ -548,12 +643,14 @@ def pdf_content_identity(rows: list[dict]) -> dict[str, Any]:
 
 
 def _process_document(row: Mapping[str, Any], *, embedder: Callable[[str], list[float]], chunk_size: int,
-                      ocr_dpi: int, ocr_lang: str, enable_ocr: bool) -> dict[str, list[dict]]:
+                      ocr_dpi: int, ocr_lang: str, enable_ocr: bool, ops: PdfOps | None = None) -> dict[str, list[dict]]:
+    ops = ops or PdfOps()
     file_path = str(row.get("file_path") or "")
-    page_exts, doc_failure = extract_pdf_document(file_path, ocr_dpi=ocr_dpi, ocr_lang=ocr_lang, enable_ocr=enable_ocr)
+    page_exts, doc_failure = extract_pdf_document(file_path, ocr_dpi=ocr_dpi, ocr_lang=ocr_lang, enable_ocr=enable_ocr,
+                                                  ops=ops)
     return assemble_document(object_id=object_id_from_source(_source_id_of(row)), file_path=file_path,
                              page_extractions=page_exts, doc_failure=doc_failure,
-                             embedder=embedder, chunk_size=chunk_size)
+                             embedder=embedder, chunk_size=chunk_size, chunker=ops.chunker)
 
 
 UDF_MODES = ("actor_pool", "process")
@@ -662,7 +759,7 @@ def run_two_layer_pdf(
     out_dir: str,
     *,
     embedder: Callable[[str], list[float]] | None = None,
-    chunk_size: int = DEFAULT_CHUNK_SIZE,
+    chunk_size: int | None = None,
     ocr_dpi: int = 150,
     ocr_lang: str = "eng",
     enable_ocr: bool = True,
@@ -673,6 +770,8 @@ def run_two_layer_pdf(
     document_order: str = "input",
     document_batch_size: int | None = None,
     bind_content: bool = False,
+    pipeline: Sequence[Mapping[str, Any]] | None = None,
+    task_id: str | None = None,
 ) -> dict[str, Any]:
     """跑一批 PDF（manifest_rows: {source_id|sample_id, file_path}）→ 6 张 Lance 表 + golden run_result。
 
@@ -682,7 +781,8 @@ def run_two_layer_pdf(
     """
     if document_batch_size is not None and (type(document_batch_size) is not int or document_batch_size < 1):
         raise ValueError("document_batch_size must be a positive integer")
-    emb = embedder or _default_embedder
+    ops, emb, chunk_size, ledger = bind_pdf_pipeline(pipeline, task_id=task_id, embedder=embedder,
+                                                     chunk_size=chunk_size, enable_ocr=enable_ocr)
     t0 = time.time()
     rows = [dict(row) for row in manifest_rows or []]
     identity_start = time.perf_counter()
@@ -690,7 +790,7 @@ def run_two_layer_pdf(
     identity_s = time.perf_counter() - identity_start if bind_content else 0.0
     t0 += identity_s  # Only the opt-in hashing is outside elapsed; legacy manifest work remains inside.
     process_kwargs = {"embedder": emb, "chunk_size": chunk_size, "ocr_dpi": ocr_dpi, "ocr_lang": ocr_lang,
-                      "enable_ocr": enable_ocr}
+                      "enable_ocr": enable_ocr, "ops": ops}
     all_rows: dict[str, list[dict]] = {k: [] for k in
                                        ("media_objects", "pdf_pages", "pdf_blocks", "pdf_tables", "pdf_chunks", "pdf_failures")}
     source_ids = [_source_id_of(row) for row in rows]
@@ -721,7 +821,7 @@ def run_two_layer_pdf(
         max_batch_output_rows = max(max_batch_output_rows, sum(map(len, all_rows.values())))
         for table, output_rows in all_rows.items():
             counts[table] += len(output_rows)
-            write_pdf_table(output_rows, uris[table], table, mode="overwrite" if batches == 0 else "append")
+            ops.write_table(output_rows, uris[table], table, mode="overwrite" if batches == 0 else "append")
         batches += 1
         # Release derived rows before processing the next document batch.
         docs = None
@@ -759,6 +859,7 @@ def run_two_layer_pdf(
         "document_status_breakdown": status_breakdown, "failure_breakdown": fail_breakdown,
         "total_e2e_s": round(time.time() - t0, 3), "run_result": run_result, "lance_outputs": uris,
         "execution": execution,
+        "operator_execution": ledger.report(),
     }
     if document_batch_size is not None or bind_content:
         metrics["candidate"] = {"document_batch_size": document_batch_size, "batches": batches,

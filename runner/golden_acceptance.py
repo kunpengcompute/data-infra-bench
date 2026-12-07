@@ -1,4 +1,4 @@
-"""Golden acceptance 校验（设计裁定 2026-07-03 裁定③ + 第三批口径）：core pipeline 产物
+"""Golden acceptance 校验：core pipeline 产物
 按**业务产物**验收，不按 output_rows>0 蒙混。
 
 通用 gate：校验规则(contract)放 `configs/golden_acceptance.json`，本模块只做通用判定，
@@ -129,7 +129,7 @@ def check_golden(contract: Mapping[str, Any], result: Mapping[str, Any]) -> list
                 f"保留了应删除 {obs.get('kept_but_expected_dropped')} / 未知 ID {obs.get('unknown_ids')}"
                 f"（期望保留 {obs.get('expected_kept')}，实际保留 {obs.get('observed_kept')}；样例 {obs.get('samples')}）")
 
-    # 10. 派生代表帧(P-3 C1)：三表集合守恒 + 一段一帧 + payload 非空 + 列齐 + 失败码合法 + 父键不断链
+    # 10. 派生代表帧：三表集合守恒 + 一段一帧 + payload 非空 + 列齐 + 失败码合法 + 父键不断链
     dfspec = contract.get("derived_frame")
     if dfspec:
         obs = result.get("derived_frame") or {}
@@ -432,7 +432,7 @@ def check_golden(contract: Mapping[str, Any], result: Mapping[str, Any]) -> list
                 if obs.get("bag_verify_mode") != "sha":
                     errors.append(f"[{pid}] bag 只按字节数复核（--verify-bags size），正式验收须逐文件 sha256")
 
-    # 15. AD 视频 dataloader（F–I）：M1 冻结输入、逐目标 RGB oracle、GOP range 计划。
+    # 15. AD 视频 dataloader（F–I）：入湖冻结输入、逐目标 RGB oracle、GOP range 计划。
     if contract.get("video_dataloader_output"):
         obs = result.get("ad_video_dataloader") or {}
         if not obs.get("readable"):

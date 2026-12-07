@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""导出可执行 Benchmark Spec(C2,设计裁定 2026-07-30)。
+"""导出可执行 Benchmark Spec(C2)。
 
   # 单条 pipeline
   python scripts/pipelines/export_benchmark_spec.py --pipeline-id video_scene_split_etl --out spec.json

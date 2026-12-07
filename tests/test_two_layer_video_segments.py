@@ -138,7 +138,7 @@ def test_segment_id_deterministic_and_composed():
     assert len(a) == 64 and int(a, 16) >= 0                    # sha256 hex
 
 
-# ---- P-3 C1:frame_id + 代表帧选择(纯逻辑,不解码;真解码由 oracle 验证) ----
+# ---- frame_id + 代表帧选择(纯逻辑,不解码;真解码由 oracle 验证) ----
 
 def test_frame_id_deterministic_and_sampling_bound():
     sid = vs.segment_id_of("obj-a", 0, "fp1")
@@ -204,7 +204,7 @@ def test_select_frame_non_finite_loud_fail(bad):
         vs.select_representative_frame([{"frame_time_ms": bad, "source_pts": 0}], target_ms=2000)
 
 
-# ---- P-3 C1:帧行装配 + 失败分流守恒(纯逻辑 / file-missing 不需 av,本机可测) ----
+# ---- 帧行装配 + 失败分流守恒(纯逻辑 / file-missing 不需 av,本机可测) ----
 
 def _seg(sid="seg1", pid="obj-a", path="/v/s.mp4", dur=4000):
     return {"segment_id": sid, "parent_id": pid, "segment_path": path,
@@ -277,7 +277,7 @@ def test_scene_task_declares_midpoint():
     assert fs and fs[0]["params"]["frame_sampling_method"] in vs._ACCEPTED_FRAME_SAMPLING
 
 
-# ---- P-3 C1 边界:VFR + 损坏视频(需 av;无 av 时自动 skip,xarch 环境真跑)----
+# ---- 代表帧边界:VFR + 损坏视频(需 av;无 av 时自动 skip,xarch 环境真跑)----
 
 def _write_video(av, path, frame_times_ms, wh=(64, 48)):
     import fractions

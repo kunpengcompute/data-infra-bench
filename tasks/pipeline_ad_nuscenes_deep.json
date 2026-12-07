@@ -18,6 +18,6 @@
     "timing_tier": "p0"
   },
   "expected": {
-    "notes": "深度七表 Golden 走 scripts/pipelines/run_two_layer_ad.py --result-json + check_golden_acceptance --core-set deep_extension --pipeline-id pipeline_ad_nuscenes_deep。需真实 nuScenes(metadata + sensor 实体);至少覆盖命中/未命中/文件缺/metadata不全/多传感器同sample去重。不写性能结论,不改 P-5 门禁。"
+    "notes": "深度七表 Golden 走 scripts/pipelines/run_two_layer_ad.py --result-json + check_golden_acceptance --core-set deep_extension --pipeline-id pipeline_ad_nuscenes_deep。需真实 nuScenes(metadata + sensor 实体);至少覆盖命中/未命中/文件缺/metadata不全/多传感器同sample去重。不写性能结论,不改性能门禁。"
   }
 }

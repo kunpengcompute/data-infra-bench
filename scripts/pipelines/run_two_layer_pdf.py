@@ -39,6 +39,8 @@ def _read_manifest(path: Path) -> list[dict]:
 def main() -> int:
     ap = argparse.ArgumentParser(description="run two-layer PDF pipeline -> 6 Lance tables (deep golden)")
     ap.add_argument("--manifest", required=True, help="PDF manifest jsonl（sample_id/source_id + file_path）")
+    ap.add_argument("--task", default=None,
+                    help="任务 JSON（仓库相对或绝对）；给出则按其 pipeline 声明从注册表绑定算子，不给按默认声明")
     ap.add_argument("--out-dir", required=True, help="6 张 Lance 表输出目录")
     ap.add_argument("--document-batch-size", type=int, default=None,
                     help="Explicit candidate: bound derived output accumulation by document batches")
@@ -46,7 +48,8 @@ def main() -> int:
                     help="Explicit candidate: bind source IDs to raw PDF sha256 before timed processing")
     ap.add_argument("--result-json", default=None, help="写 golden run_result JSON（供 check_golden_acceptance）")
     ap.add_argument("--metrics-json", default=None, help="写 metrics JSON")
-    ap.add_argument("--chunk-size", type=int, default=256)
+    ap.add_argument("--chunk-size", type=int, default=None,
+                    help="分块字符数；默认取声明的 text_chunk_mapper.chunk_size（256），显式给出须与声明一致")
     ap.add_argument("--ocr-dpi", type=int, default=150)
     ap.add_argument("--ocr-lang", default="eng")
     ap.add_argument("--no-ocr", action="store_true", help="禁用 OCR 兜底（仅文本层，扫描件将全部 none）")
@@ -100,12 +103,19 @@ def main() -> int:
         if fp and not Path(fp).is_absolute():
             r["file_path"] = str(resolve_data_path(fp))
 
+    task = None
+    if args.task:
+        task_path = Path(args.task) if Path(args.task).is_absolute() else _REPO_ROOT / args.task
+        task = json.loads(task_path.read_text(encoding="utf-8"))
     metrics = run_two_layer_pdf(
         rows, args.out_dir, chunk_size=args.chunk_size,
+        pipeline=(task or {}).get("pipeline"), task_id=(task or {}).get("task_id"),
         ocr_dpi=args.ocr_dpi, ocr_lang=args.ocr_lang, enable_ocr=not args.no_ocr,
         use_ray=use_ray, object_partitions=object_partitions, udf_concurrency=udf_concurrency, udf_mode=args.udf_mode, document_order=args.document_order,
         document_batch_size=args.document_batch_size, bind_content=args.bind_content)
 
+    from runner.op_ledger import write_operator_receipt
+    write_operator_receipt(metrics["operator_execution"], "pdf")
     if args.result_json:
         Path(args.result_json).parent.mkdir(parents=True, exist_ok=True)
         # golden CLI 消费 {pipeline_id: run_result}

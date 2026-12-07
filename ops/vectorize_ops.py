@@ -9,7 +9,7 @@
 实现要点：
 - 真实模型（默认 sentence-transformers all-MiniLM-L6-v2），不做"假向量化"占位；
 - 模型按进程单例缓存 + **warm-once 锁**（按模型键上锁、锁内二次检查），避免每行重载，
-  且防 Daft 线程池启动期「N 线程并发加载同模型」的踩踏（P-4 实测踩踏抬 peak RSS 4.7-5.8GB）；
+  且防 Daft 线程池启动期「N 线程并发加载同模型」的踩踏（实测踩踏抬 peak RSS 4.7-5.8GB）；
   每 worker 每模型只构建一次，故跨机基准须配合 ray_num_cpus 限 worker 数防 OOM；
 - 缺依赖/模型时 **loud 失败**（不静默退化），保证基准口径诚实；
 - 为契合 string-mapper 流水线，返回紧凑字符串（向量维度），真正成本在 model.encode。
@@ -68,7 +68,7 @@ def _resolve_model_path(model_name: str) -> str:
     return model_name
 
 
-# ── 模型进程级缓存 + warm-once 锁（P-4 资源优化，非提速）────────────────────────
+# ── 模型进程级缓存 + warm-once 锁（资源优化，非提速）────────────────────────
 # 背景：Daft 单进程线程池并发执行 UDF 时，N 线程会在启动期**同时**进
 # 加载路径；旧 `@lru_cache` 不对并发 miss 上锁 → N 份模型并发构建(踩踏)，peak RSS 抬到
 # 4.7-5.8GB、白烧 135-236 CPU 秒(墙钟只占 ~2.4%，故这是内存/CPU 优化，不宣称提速)。
@@ -126,7 +126,7 @@ def _build_model(model_name: str):
         )
     path = _resolve_model_path(model_name)
     localized = os.sep in path  # 解析到了本地目录（含分隔符）；否则是裸 name，只能碰 HF cache
-    # P-4 归因探针：记本次**真实构建**的时延/RSS。上游 `_load_model` 已用按模型键的 warm-once 锁
+    # 归因探针：记本次**真实构建**的时延/RSS。上游 `_load_model` 已用按模型键的 warm-once 锁
     # 把同模型的并发首加载串成 1 次，故此处对每个模型键每进程应只触发一次(踩踏已消除)；
     # 若仍出现 load_seq_in_proc>1，说明缓存被清或换了模型键。gated VOLC_MODEL_LOAD_DIAG，未设零开销。
     from ops._model_load_probe import _rss_mb, emit_model_load

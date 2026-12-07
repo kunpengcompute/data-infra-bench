@@ -1,4 +1,4 @@
-"""P-4 AD 反扩展诊断插桩回归（设计裁定 2026-07-22 步骤1）。
+"""AD 反扩展诊断插桩回归。
 
 验证 _load_nusc_index 在 VOLC_AD_DIAG 门控下，每次真加载追加一行结构化诊断
 （pid/进程内加载序号/耗时/条目数/RSS 增量），用于在 benchmark 主机上按 into_partitions

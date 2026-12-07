@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""P-4 归因：分析 BGE/vectorize 模型加载探针，判「加载是否真瓶颈」（只归因,不改复用）。
+"""归因：分析 BGE/vectorize 模型加载探针，判「加载是否真瓶颈」（只归因,不改复用）。
 
 先带探针跑 vectorize（两机同输入同预算，Attribution 级）::
 

@@ -132,6 +132,17 @@ OP_SOURCE_POLICY: dict[str, OpSource] = {
     "ad_video_tensor_assemble": _p("driver_python", "missing", None),  # I：driver 上 NumPy 按请求顺序组装 CPU uint8 RGB24 张量（停表点）
     "ad_video_pyav_seq_decode": _p("udf", "missing", None),            # H：无帧索引对照，从流起点顺序解到组内最后目标
     "ad_video_media_engine_decode": _p("udf", "missing", None),        # H：媒体引擎 read_frames_batch（每个 batch 一行）
+    # ---- ad video v2 工作流（tasks/pipeline_ad_video.json active_launch.pipeline）----
+    "nusc_h265_rosbag_build": _p("udf", "missing", None),              # 构建：原图 → libx265 → rosbag（单独计时）
+    "ad_video_rt10_sampling": _p("driver_python", "missing", None),    # F：rt10 随机 clip × 10 Hz 采样，计时外冻结
+    "ad_video_media_reference_import": _p("udf", "missing", None),     # 引擎 media-reference 表导入（计时外）
+    "ad_video_b1_container_build": _p("udf", "missing", None),         # B1 容器准备：stream.bin 封装 CFR MP4（计时外）
+    "ad_video_b1_container_decode": _p("udf", "missing", None),        # H：维护者 B1（Lance + PyAV seek）
+    "ad_video_worker_tensor_assemble": _p("udf", "missing", None),     # I：公共缩放 + worker 内张量组装
+    # ---- audio 切分层 / Lance 向量检索 ----
+    "audio_segment_mapper": _p("udf", "missing", None),                # 按切分规格 ffmpeg 物理切段（DJ 侧另有物理切片对照）
+    "lance_vector_index_build": _p("dataflow", "missing", None),       # Lance 原生建索引（被测版本由 --python 选择）
+    "lance_vector_search": _p("dataflow", "missing", None),            # Lance 原生检索
     # ---- 难例挖掘 + 视频取帧联合产线 S2（runner/ad_hardcase_video.py；DJ 无对应）----
     "hc_event_sample_token_dedup": _p("native", "missing", None),      # S2：hc_events.sample_token distinct（计时外）
     # ---- structured dataflow（DJ 无对应）----
@@ -176,7 +187,7 @@ def is_stub_op(dj_ops: str) -> bool:
 
 
 def find_stub_ops(op_names) -> list[str]:
-    """D2（设计裁定③ fail 条件：core 用 stub_todo）：返回 op_names 中仍是 stub 的算子（保序去重）。
+    """D2（fail 条件：core 用 stub_todo）：返回 op_names 中仍是 stub 的算子（保序去重）。
 
     未登记算子 loud fail（`source_for` 抛）——防新算子漏进策略表混过校验。
     """

@@ -1,4 +1,4 @@
-"""AD 样本索引第一版真实产物合同（设计裁定 2026-07-22 裁定②）。
+"""AD 样本索引第一版真实产物合同。
 
 覆盖三层，全部本地纯 Python（不 import daft）：
 1. 算子回归：dj_ad_index_real 三种 index_status(indexed/unmatched/missing_file) + 稳定全键；

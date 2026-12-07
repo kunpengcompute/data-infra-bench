@@ -1,4 +1,4 @@
-"""两层 video fanout 真并行旋钮贯通回归(P-4 修假扫描,2026-07-22)。
+"""两层 video fanout 真并行旋钮贯通回归(修假扫描)。
 
 设计 诊断:此前 bench_two_layer.py 的 video 分支**不传** fanout/ray 参数 → 改 F 对视频
 执行计划无效(假扫描)。这里锁两点:

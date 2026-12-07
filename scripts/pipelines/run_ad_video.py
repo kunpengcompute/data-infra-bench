@@ -61,7 +61,8 @@ def _prepare_media(args, frozen: dict, out: Path, env: dict[str, str]) -> Path |
     media_dir = out / "media_ref"
     media_dir.mkdir(parents=True, exist_ok=True)
     fork = Path(args.media_fork_root)
-    argv = ["scripts/data/build_ad_video_media_reference.py", "--frames-uri", frozen["frames_uri"],
+    from registry import resolve_impl
+    argv = [resolve_impl("ad_video_media_reference_import", "ad_stage")[0], "--frames-uri", frozen["frames_uri"],
             "--streams-uri", frozen["streams_uri"], "--out-dir", str(media_dir), "--fork-root", str(fork),
             "--importer", args.media_importer or str(fork / IMPORTER)]
     if not _run("媒体表", argv, out / "media_ref.log", env, python=args.media_python):
@@ -81,7 +82,8 @@ def _build_bags(args, out: Path, env: dict[str, str]) -> dict | None:
     """
     from scripts.pipelines.run_ad_video_ingest import _resolve_tables_dir
     build_root = out / "build"
-    argv = ["scripts/data/build_nusc_h265_rosbag.py", "--tables-dir", str(_resolve_tables_dir(args.tables_dir)),
+    from registry import resolve_impl
+    argv = [resolve_impl("nusc_h265_rosbag_build", "ad_stage")[0], "--tables-dir", str(_resolve_tables_dir(args.tables_dir)),
             "--nusc-root", args.build_nusc_root, "--tier", args.tier, "--out", str(build_root),
             "--workers", str(args.build_workers)]
     if getattr(args, "video_profile", "rgb24") != "rgb24":

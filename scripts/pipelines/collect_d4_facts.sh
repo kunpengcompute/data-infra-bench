@@ -395,7 +395,7 @@ golden_full video_vectorize_cpu "$OUT_ROOT/manifests/video_vectorize_cpu.golden_
 freeze_input video_vectorize_cpu "$VOLC_DE_BENCH_ROOT/fixtures/canonical/msrvtt_video.lance"
 
 echo "========== two-layer video segments (scene_split) =========="
-# 设计裁定 2026-07-08 口径：scene split 的 primary golden 产物是 **video_segments**（物理场景/时间
+# 口径：scene split 的 primary golden 产物是 **video_segments**（物理场景/时间
 # 片段），非 video_frames。真物理切片（scene→duration split）+ ffprobe 富元数据（parent_id/
 # segment_index/start_ms/end_ms/duration_ms/segment_path/spec_fingerprint）。
 run_step_logged "video-segments-run" \
@@ -426,7 +426,7 @@ run_step "emit:video_scene_split_etl" "$PY" scripts/pipelines/emit_run_manifest.
   --parent-link 'video_segments.parent_id->media_objects:segments.parent_id->objects.sample_id' \
   --parent-link 'video_frames.parent_id->video_segments.segment_id:frames.parent_id->segments.segment_id' \
   "${vseg_fp_args[@]}" \
-  --note 'video_segments 物理切片（scene→duration）+ P-3 代表帧派生（frames/frame_failures）；derived_frame 三表集合守恒；input_fingerprint 取自对象输入 sidecar' \
+  --note 'video_segments 物理切片（scene→duration）+ 代表帧派生（frames/frame_failures）；derived_frame 三表集合守恒；input_fingerprint 取自对象输入 sidecar' \
   --out "$OUT_ROOT/manifests/video_scene_split_etl.golden_manifest.json"
 golden_full video_scene_split_etl "$OUT_ROOT/manifests/video_scene_split_etl.golden_manifest.json"
 freeze_input video_scene_split_etl "$VOLC_DE_BENCH_ROOT/fixtures/canonical/msrvtt_video.lance"

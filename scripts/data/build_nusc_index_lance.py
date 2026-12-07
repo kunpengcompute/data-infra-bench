@@ -46,7 +46,7 @@ def build_table(nusc_root: str):
             f"nuScenes metadata 空/未找到（root={nusc_root!r}）；无法建索引表。"
             "设 VOLC_NUSC_ROOT 或放 raw/extracted/nuscenes 下的 *.json。")
     # join 键(相对路径 filename)必须唯一——否则 left-join 会**放大行数**（1:N），破坏
-    # "输入行数==输出行数"验收（设计裁定 2026-07-22 调整③）。实测全量 nuScenes 的 sample_data
+    # "输入行数==输出行数"验收。实测全量 nuScenes 的 sample_data
     # 有极少数(10/2.6M,RADAR)重复 filename 记录 → **建表时按 filename 去重(keep-first)**：
     # 同一文件保留首条(对齐信息一致)，透明打印丢弃数，不静默。去重后 join 键保证唯一。
     seen: set = set()

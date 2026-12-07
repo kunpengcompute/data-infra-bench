@@ -1,4 +1,4 @@
-"""manifest 绝对→相对迁移工具单测(默认 dry-run 不就地改;设计裁定 2026-08-05 裁定)。"""
+"""manifest 绝对→相对迁移工具单测(默认 dry-run 不就地改)。"""
 from __future__ import annotations
 
 import importlib.util

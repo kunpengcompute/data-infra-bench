@@ -1,4 +1,4 @@
-"""可执行 Benchmark Spec 编译器(C2,设计裁定 2026-07-30)。
+"""可执行 Benchmark Spec 编译器(C2)。
 
 把现有事实源(task = pipeline 组成、registry.OperatorMeta = 算子元数据、op_source_policy = 来源、
 parallelism_policy = 结构分类)编译成统一 Spec,展开层级:
@@ -100,7 +100,7 @@ def compile_pipeline_spec(pipeline_id: str) -> dict[str, Any]:
         operators.append({
             "order": order,
             "execution_op": dj,                       # 实际执行算子
-            "business_operator": meta.las_name,        # 业务算子(火山对应名)
+            "business_operator": meta.las_name,        # 业务算子名(las_name)
             "business_stage": meta.business_stage,      # 业务阶段
             "category": meta.category,                  # mapper/filter/join/deduplicator/structural/sink
             "micro_ops": list(meta.micro_ops),          # 微操作**标签**(非独立耗时)
@@ -142,7 +142,7 @@ def compile_all() -> dict[str, Any]:
 
 
 def attach_operator_timings(spec: dict[str, Any], operator_timings: list[dict[str, Any]]) -> dict[str, Any]:
-    """C2 第二小步(设计裁定 2026-07-30):把**已有** operator_timings 按 order+dj_ops 回挂到 Spec 的执行算子。
+    """C2 第二小步:把**已有** operator_timings 按 order+dj_ops 回挂到 Spec 的执行算子。
 
     每条 timing 形如 {dj_ops, elapsed_s, order}(runner/timing_utils 产)。只展示**已有执行算子耗时**,
     **不拆分虚构的微操作耗时**;order+dj_ops 双对齐防错挂;缺/不匹配 → 该算子 elapsed_s=None(不编造)。

@@ -24,7 +24,7 @@ import json
 import os
 import subprocess
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Mapping
 
 from registry import step_dj_ops
@@ -59,35 +59,79 @@ AUDIO_SEGMENT_FIELDS = (
 )
 
 
+# 切分层算子：声明参数即 segmentation spec（strategy / interval_ms …），由 daft_audio_fanout 物理切片。
+AUDIO_FANOUT_OPS = frozenset({"audio_segment_mapper"})
+DEFAULT_AUDIO_SPEC: dict[str, Any] = {"strategy": "fixed_interval_ms", "interval_ms": 1000}
+
+
 @dataclass(frozen=True)
 class AudioStages:
     object_steps: list[dict[str, Any]]
+    fanout_steps: list[dict[str, Any]] = field(default_factory=list)
 
 
 def audio_op_layer(dj_ops: str) -> str:
-    """audio 算子层：object（audio 当前无 pipeline 内 fanout 算子，fanout 由 spec 驱动）。
-    未知或非对象层（如误塞 video_extract_frames）loud fail。"""
+    """audio 算子层：object | fanout。未知或误塞的非音频算子（如 video_extract_frames）loud fail。"""
     if dj_ops in AUDIO_OBJECT_LAYER_OPS:
         return "object"
+    if dj_ops in AUDIO_FANOUT_OPS:
+        return "fanout"
     raise KeyError(
-        f"audio 算子 {dj_ops!r} 未归类到对象层（two_layer_audio 覆盖缺口 / 误塞非音频算子）；"
-        "audio fanout 由 segmentation spec 驱动，pipeline 内不应含 fanout 算子"
+        f"audio 算子 {dj_ops!r} 未归类到对象层或切分层（two_layer_audio 覆盖缺口 / 误塞非音频算子）"
     )
 
 
 def partition_audio_pipeline(pipeline: list[dict[str, Any]]) -> AudioStages:
-    """audio pipeline 全归对象层（无 pipeline 内 fanout 边界；fanout=spec 驱动）。
+    """audio pipeline 分对象层与切分层；声明顺序须与执行顺序一致（对象层在前，切分至多一步）。
 
-    sink（write_lance）跳过；其余每个算子必须是对象层，否则 loud fail（防误塞 fanout/派生算子）。
+    sink（write_lance）跳过；未知算子 loud fail。
     """
     object_steps: list[dict[str, Any]] = []
+    fanout_steps: list[dict[str, Any]] = []
     for step in pipeline:
         dj = step_dj_ops(step)
         if dj == "write_lance":
             continue
-        audio_op_layer(dj)  # 断言对象层，非则抛
-        object_steps.append(step)
-    return AudioStages(object_steps=object_steps)
+        if audio_op_layer(dj) == "fanout":
+            fanout_steps.append(step)
+        elif fanout_steps:
+            raise ValueError(f"audio 对象层算子 {dj!r} 声明在切分之后；执行器先跑对象层再切分，声明须同序")
+        else:
+            object_steps.append(step)
+    if len(fanout_steps) > 1:
+        raise ValueError("audio pipeline 至多声明一个切分算子")
+    return AudioStages(object_steps=object_steps, fanout_steps=fanout_steps)
+
+
+def bind_audio_pipeline(pipeline: list[dict[str, Any]], *, cli_spec: Mapping[str, Any] | None = None,
+                        task_id: str | None = None):
+    """声明 → 注册表实现。返回 (ledger, spec, object_steps, fanout_fn)。
+
+    切分规格取自声明的 audio_segment_mapper；命令行 --spec 只在声明缺切分时使用（记为隐式步骤，
+    记录 consistent=false），与声明不一致时报错。对象层逐行算子按与 worker 相同的参数解析后登记。
+    """
+    from registry import OPERATOR_CATALOG, resolve_filter_fn, resolve_mapper_fn
+    from runner.op_ledger import OperatorLedger
+
+    stages = partition_audio_pipeline(pipeline)
+    declared = [dict(s) for s in pipeline]
+    if stages.fanout_steps:
+        spec = dict(stages.fanout_steps[0].get("params") or {})
+        if cli_spec is not None and normalize_spec(dict(cli_spec)) != normalize_spec(spec):
+            raise ValueError(f"--spec {dict(cli_spec)} 与声明的 audio_segment_mapper 参数 {spec} 不一致")
+    else:
+        spec = dict(cli_spec) if cli_spec is not None else dict(DEFAULT_AUDIO_SPEC)
+        declared.append({"dj_ops": "audio_segment_mapper", "category": "fanout", "params": spec, "implicit": True})
+    ledger = OperatorLedger(declared, runner="two_layer_audio", task_id=task_id)
+    for i, step in enumerate(declared):
+        dj = step_dj_ops(step)
+        if dj not in AUDIO_OBJECT_LAYER_OPS:
+            continue
+        params = step.get("params") or {}
+        resolver = resolve_filter_fn if OPERATOR_CATALOG[dj].category == "filter" else resolve_mapper_fn
+        ledger.bind_row(i, dj, resolver(dj, params, use_official_media_ops=False))
+    fanout_fn = ledger.resolve("audio_segment_mapper", "audio_fanout")
+    return ledger, spec, stages.object_steps, fanout_fn
 
 
 def _object_id(row: Mapping[str, Any]) -> str:
@@ -354,7 +398,7 @@ def run_audio_object_stage(
     validate_object_partitions(object_partitions)  # 负值 loud-fail,早于 read
     obj_df = daft.read_lance(objects_uri)
     rows_in = obj_df.count_rows()
-    # 对象层分区并行(设计裁定 2026-07-25 立项):对象算子跨 Ray worker 并行,消 object_stage 串行地板。
+    # 对象层分区并行:对象算子跨 Ray worker 并行,消 object_stage 串行地板。
     # 显式 object_partitions 恒优先;否则 apply 授权用标定 N=min(对象数,cpu),apply 关 → 串行基线。
     # Ray 下生效,native no-op;仅分区,不碰 ffprobe/ffmpeg spawn 与转码逻辑(那是后续单独步)。
     object_partitions = resolve_object_partitions(object_partitions, rows_in, arch=platform.machine())

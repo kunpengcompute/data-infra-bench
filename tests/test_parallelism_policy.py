@@ -1,4 +1,4 @@
-"""并行度策略 resolver 回归(设计裁定 2026-07-22 review §8 矩阵 + 决策表)。
+"""并行度策略 resolver 回归(review §8 矩阵 + 决策表)。
 
 纯逻辑,.venv 可跑。验三条评审底线:确定性、可解释、随规模缩放不退化成隐藏常数。
 """
@@ -44,7 +44,7 @@ def test_into_partitions_uncalibrated_falls_back_system_default():
 
 
 def test_media_audio_segments_derived_and_scales():
-    # two-layer + segments 单位 → media_fanout_audio_v1(active,设计裁定 2026-07-24):
+    # two-layer + segments 单位 → media_fanout_audio_v1(active):
     # ceil(segs/200) 封顶 min(cpu, peak_n_cap=64)
     def R(segs, cpu):
         return resolve_parallelism(AUDIO_2L, DataSize(Unit.SEGMENTS, segs, Source.MANIFEST), cpu, POLICY)
@@ -196,7 +196,7 @@ def test_loader_rejects_active_rule_missing_provenance(tmp_path):
         load_parallelism_policy(fp)
 
 
-# ── ratify 后:两条 arch-scoped active into_partitions 规则(lock,设计裁定 2026-07-22)──
+# ── ratify 后:两条 arch-scoped active into_partitions 规则(lock)──
 def _ip(rows, cpu, arch):
     return resolve_parallelism(VECTORIZE, DataSize(Unit.ROWS, rows, Source.MANIFEST), cpu, POLICY, arch=arch)
 
@@ -226,7 +226,7 @@ def test_lock_no_scope_ambiguity_per_arch():
 
 
 def test_lock_scene_active_keyframe_draft():
-    # 证据归位(设计裁定 2026-07-25):F=64/16 实测自 scene runner → scene 规则 active、keyframe 规则 draft
+    # 证据归位:F=64/16 实测自 scene runner → scene 规则 active、keyframe 规则 draft
     from runner.parallelism_policy import WorkloadKind
     dv = resolve_parallelism(AUDIO_2L, DataSize(Unit.OBJECTS, 1000, Source.MANIFEST), 16, POLICY,
                              workload_kind=WorkloadKind.PHYSICAL_SEGMENTS)

@@ -36,7 +36,7 @@ def _rss_mb() -> float:
     return -1.0
 
 
-# P-4 AD 反扩展诊断（设计裁定 2026-07-22）：验证"每 worker 各自解析整份 nuScenes metadata"假设。
+# AD 反扩展诊断：验证"每 worker 各自解析整份 nuScenes metadata"假设。
 # _load_nusc_index 是**进程级** @lru_cache，故每个 Ray worker 进程首次调用都会真加载一次。
 # 门控 VOLC_AD_DIAG=1 时，每次真加载**追加**一行 JSON 到 VOLC_AD_DIAG_FILE（默认 /tmp/ad_load_diag.jsonl），
 # 记 pid/本进程内加载序号/加载耗时/索引条目数/加载前后 RSS。跨 worker 统计=wc -l：
@@ -96,7 +96,7 @@ def _load_nusc_index(nusc_root: str) -> dict[str, dict[str, Any]]:
     if not hits:
         return {}
     meta_dir = hits[0].parent
-    # P-4 诊断：记这次真加载的进程/耗时/RSS（@lru_cache 下每进程首调各触发一次）
+    # 诊断：记这次真加载的进程/耗时/RSS（@lru_cache 下每进程首调各触发一次）
     _rss_before = _rss_mb()
     _t0 = time.perf_counter()
 
@@ -149,7 +149,7 @@ def iter_nusc_index_records(nusc_root: str):
     """产出 nuScenes 对齐索引的**逐行记录**（供 build_nusc_index_lance.py 建列式 Lance 表）。
 
     与 _load_nusc_index 同一解析口径，但**不在内存里堆 263 万条 dict**：逐条 yield，
-    调用方直接写 Lance（mmap 列存，Daft join 时只物化命中行）。这是 P-4 反扩展修复的
+    调用方直接写 Lance（mmap 列存，Daft join 时只物化命中行）。这是反扩展修复的
     数据侧——把"每分区重建 7GB dict"换成"一次建表 + join"。basename 为 join 键。
     ego_translation 存为 JSON 字符串（Lance 列 schema 简单、与 ad_index_json 字符串口径一致）。
     """
@@ -227,7 +227,7 @@ def dj_ad_sensor_align_real(
     )
 
 
-# 样本索引 JSON 的稳定契约键（设计裁定 2026-07-22 裁定②）：不论对齐命中与否，
+# 样本索引 JSON 的稳定契约键：不论对齐命中与否，
 # ad_index_json 都必含这些键，缺则填 None，保证 golden 可按稳定 schema 回读校验。
 AD_INDEX_REQUIRED_KEYS = (
     "file_path", "sample_token", "channel", "modality",
@@ -244,7 +244,7 @@ def assemble_ad_index_json(
     """由对齐字段**统一组装** ad_index_json（八键固定顺序 + file_exists + index_status）。
 
     mapper 路径(dj_ad_index_real)与 join 路径(pipeline_builder ad_index_lookup_join)**共用本函数**，
-    保证语义/枚举/空值/字段顺序完全一致（设计裁定 2026-07-22 调整④）。dict 按插入序 = 固定字段序。
+    保证语义/枚举/空值/字段顺序完全一致。dict 按插入序 = 固定字段序。
     index_status: 文件不存在→missing_file；对齐命中(aligned 且有 sample_token)→indexed；否则→unmatched。
     """
     exists = bool(file_path and os.path.exists(str(file_path)))

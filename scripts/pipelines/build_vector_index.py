@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""离线向量索引扩展链 CLI(B5,设计裁定 2026-07-29):build / search / verify。
+"""离线向量索引扩展链 CLI(B5):build / search / verify。
 
 **离线扩展链,不进 14 Core Golden,不接在线服务,不改 PDF Core 主链。**
 - build  :在向量列(fixed_size_list[384],如 PDF MiniLM embedding)建索引并持久化(auto 选型);

@@ -20,6 +20,201 @@
       "partitions": 4,
       "udf_concurrency": 4
     },
+    "_pipeline_doc": "v2 工作流实际执行的算子链（scripts/pipelines/run_ad_video_sampling_candidate.py 按此核对各子脚本上报的 operator_execution）。route：build/ingest/requests 各路线共用；e=引擎（B），e_fb=打补丁 FFmpeg 的引擎（FB，给出 FB 引擎时才跑），b2_diag=PyAV B2 诊断，b1c=维护者 B1。optional 步骤只在对应路线启用时执行。下方顶层 pipeline 是 v1 旧流程（B2 + 引擎，r1/r2g）的声明，只供旧调用。",
+    "pipeline": [
+      {
+        "stage": "build",
+        "dj_ops": "nusc_h265_rosbag_build",
+        "category": "source",
+        "route": "build",
+        "notes": "原图与元数据 → libx265 H.265 → rosbag，单独计时"
+      },
+      {
+        "stage": "A",
+        "dj_ops": "rosbag_manifest_read",
+        "category": "source",
+        "route": "ingest"
+      },
+      {
+        "stage": "B",
+        "dj_ops": "rosbag_topic_extract",
+        "category": "mapper",
+        "route": "ingest"
+      },
+      {
+        "stage": "C",
+        "dj_ops": "h265_nal_parse",
+        "category": "mapper",
+        "route": "ingest"
+      },
+      {
+        "stage": "C",
+        "dj_ops": "h265_frame_offset_compute",
+        "category": "mapper",
+        "route": "ingest"
+      },
+      {
+        "stage": "C",
+        "dj_ops": "h265_stream_assemble",
+        "category": "aggregate",
+        "route": "ingest"
+      },
+      {
+        "stage": "D",
+        "dj_ops": "video_frame_quality_join",
+        "category": "join",
+        "route": "ingest"
+      },
+      {
+        "stage": "E",
+        "dj_ops": "write_lance",
+        "category": "sink",
+        "route": "ingest"
+      },
+      {
+        "stage": "F",
+        "dj_ops": "ad_video_rt10_sampling",
+        "category": "mapper",
+        "route": "requests",
+        "notes": "随机 clip × 10 Hz，计时外冻结，各路线共用"
+      },
+      {
+        "stage": "media",
+        "dj_ops": "ad_video_media_reference_import",
+        "category": "source",
+        "route": "e",
+        "notes": "引擎 media-reference 表，计时外"
+      },
+      {
+        "stage": "F",
+        "dj_ops": "ad_video_frame_lookup_join",
+        "category": "join",
+        "route": "e"
+      },
+      {
+        "stage": "H",
+        "dj_ops": "ad_video_media_engine_decode",
+        "category": "udf",
+        "route": "e"
+      },
+      {
+        "stage": "I",
+        "dj_ops": "ad_video_worker_tensor_assemble",
+        "category": "udf",
+        "route": "e"
+      },
+      {
+        "stage": "I",
+        "dj_ops": "write_lance",
+        "category": "sink",
+        "route": "e",
+        "notes": "停表后写结果表"
+      },
+      {
+        "stage": "F",
+        "dj_ops": "ad_video_frame_lookup_join",
+        "category": "join",
+        "route": "e_fb",
+        "optional": true
+      },
+      {
+        "stage": "H",
+        "dj_ops": "ad_video_media_engine_decode",
+        "category": "udf",
+        "route": "e_fb",
+        "optional": true
+      },
+      {
+        "stage": "I",
+        "dj_ops": "ad_video_worker_tensor_assemble",
+        "category": "udf",
+        "route": "e_fb",
+        "optional": true
+      },
+      {
+        "stage": "I",
+        "dj_ops": "write_lance",
+        "category": "sink",
+        "route": "e_fb",
+        "notes": "停表后写结果表",
+        "optional": true
+      },
+      {
+        "stage": "F",
+        "dj_ops": "ad_video_frame_lookup_join",
+        "category": "join",
+        "route": "b2_diag",
+        "optional": true
+      },
+      {
+        "stage": "G",
+        "dj_ops": "ad_video_gop_deduplicate",
+        "category": "aggregate",
+        "route": "b2_diag",
+        "optional": true
+      },
+      {
+        "stage": "G",
+        "dj_ops": "ad_video_adjacent_gop_coalesce",
+        "category": "window",
+        "route": "b2_diag",
+        "optional": true
+      },
+      {
+        "stage": "H",
+        "dj_ops": "ad_video_pyav_b2_decode",
+        "category": "udf",
+        "route": "b2_diag",
+        "optional": true
+      },
+      {
+        "stage": "I",
+        "dj_ops": "ad_video_worker_tensor_assemble",
+        "category": "udf",
+        "route": "b2_diag",
+        "optional": true
+      },
+      {
+        "stage": "I",
+        "dj_ops": "write_lance",
+        "category": "sink",
+        "route": "b2_diag",
+        "notes": "停表后写结果表",
+        "optional": true
+      },
+      {
+        "stage": "media",
+        "dj_ops": "ad_video_b1_container_build",
+        "category": "source",
+        "route": "b1c",
+        "notes": "stream.bin 封装 CFR MP4，计时外"
+      },
+      {
+        "stage": "F",
+        "dj_ops": "ad_video_frame_lookup_join",
+        "category": "join",
+        "route": "b1c"
+      },
+      {
+        "stage": "H",
+        "dj_ops": "ad_video_b1_container_decode",
+        "category": "udf",
+        "route": "b1c"
+      },
+      {
+        "stage": "I",
+        "dj_ops": "ad_video_worker_tensor_assemble",
+        "category": "udf",
+        "route": "b1c"
+      },
+      {
+        "stage": "I",
+        "dj_ops": "write_lance",
+        "category": "sink",
+        "route": "b1c",
+        "notes": "停表后写结果表"
+      }
+    ],
     "note": "当前启用的单一业务入口：原图/元数据构建、rosbag入湖、随机请求、B1容器适配与引擎、公共缩放及worker张量。下方v1字段只保留旧调用兼容；v2功能启用不等于正式合同或性能验收通过。"
   },
   "video_profiles": {

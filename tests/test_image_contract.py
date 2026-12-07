@@ -1,6 +1,6 @@
-"""image 两条 pipeline 的第一版真实产物合同一致性（设计裁定 2026-07-22 裁定②）。
+"""image 两条 pipeline 的第一版真实产物合同一致性。
 
-裁定：LAION 增稳定 file_path Lance sink；COCO sink 显式 field=file_path；两条 golden 合同
+约定：LAION 增稳定 file_path Lance sink；COCO sink 显式 field=file_path；两条 golden 合同
 声明 required_columns=[file_path] + lance_outputs。真实 Lance 回读（schema/行数/样例）由集成运行
 执行，本地守住 **task sink 与 golden 合同不漂移**：sink 输出列/路径必须和合同声明一致。
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""D4 input parity gate（设计裁定 2026-07-03 D4 框架第一阶段）。
+"""D4 input parity gate（D4 框架第一阶段）。
 
 对比 ARM/x86 两份 freeze sidecar：files/bytes/sha256 rollup/rows/partition/source·version
 （+ 两侧都采到的模态度量）。任一不一致 → exit 3。scale perf 前**必须**过此 gate。

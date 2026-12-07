@@ -31,6 +31,21 @@ if str(_REPO) not in sys.path:
 from scripts.pipelines.run_ad_video import (ENGINE_LIB, MEDIA_RECORD, MEDIA_TABLE, _build_bags,  # noqa: E402
                                             _prepare_media, _run)
 
+# Batches per timed window (one Daft query). Every window's decoded tensors return to the driver together:
+# an rt10 batch is 3 x 6 x 704 x 1280 x 3 bytes = 48.7 MB, so 1500 batches hold about 73 GB, which fits the
+# cross_arch object store (600 GiB). s100 in one window (15000 batches, about 730 GB) overfills the object
+# store, spills to disk and can stop on a full disk.
+# Larger tiers therefore run in several windows of this size; the timed metric sums the window walls.
+WINDOW_BATCHES = 1500
+
+
+def window_batches(sample_count: int, requested: int | None = None) -> int:
+    if requested is not None:
+        if requested < 1:
+            raise ValueError("--batches-per-query must be positive")
+        return requested
+    return min(sample_count, WINDOW_BATCHES)
+
 
 def _load(path: Path, key: str) -> dict:
     raw = json.loads(path.read_text(encoding="utf-8"))
@@ -40,6 +55,8 @@ def _load(path: Path, key: str) -> dict:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--tier", required=True)
+    ap.add_argument("--task", default=None,
+                    help="任务 JSON；给出则按 active_launch.pipeline 核对各子脚本上报的算子执行记录（统一入口总会给）")
     ap.add_argument("--tables-dir", default=None)
     ap.add_argument("--bag-root", default=None)
     ap.add_argument("--build-nusc-root", default=None, help="给出则先跑构建段（单独计时）")
@@ -68,9 +85,12 @@ def main() -> int:
                     help="统一入口显式传入的入湖分区；不给时保留历史入湖默认")
     ap.add_argument("--udf-concurrency", type=int, default=1)
     ap.add_argument("--udf-batch-size", type=int, default=64, help="rows per decode UDF call (B1c targets / engine groups)")
+    ap.add_argument("--batches-per-query", type=int, default=None,
+                    help=f"每个计时窗口（一次 Daft 查询）的批数；默认取采样批数与 {WINDOW_BATCHES} 中较小者")
     ap.add_argument("--decode-threads", type=int, default=1,
                     help="libavcodec threads for the repo-side decoders; >1 also sets LANCE_FFMPEG_DECODER_THREADS for the engine")
     ap.add_argument("--rounds", type=int, default=1)
+    ap.add_argument("--warmup", type=int, default=0, help="各路线计时轮之前的预热轮（不计时；构建、入湖只做一次）")
     ap.add_argument("--out-dir", required=True)
     ap.add_argument("--result-json", required=True)
     args = ap.parse_args()
@@ -92,15 +112,23 @@ def main() -> int:
     ray = ["--use-ray"] + (["--ray-num-cpus", str(args.ray_num_cpus)] if args.ray_num_cpus else []) if args.use_ray else []
     common = ["--partitions", str(args.partitions), "--udf-concurrency", str(args.udf_concurrency),
               "--udf-batch-size", str(args.udf_batch_size), "--worker-tensor-size", args.worker_tensor_size,
-              "--batches-per-query", str(args.sample_count), *ray]
+              "--batches-per-query", str(window_batches(args.sample_count, args.batches_per_query)), *ray]
     if args.decode_threads > 1:
         env_e["LANCE_FFMPEG_DECODER_THREADS"] = str(args.decode_threads)
     prep: dict[str, float | None] = {}     # 视频处理以外各段的耗时：单独报告，不属于当前分析范围
     reasons: list[str] = []
+    from runner.op_ledger import OperatorLedger, write_operator_receipt
+    task = json.loads(Path(args.task).read_text(encoding="utf-8")) if args.task else None
+    declared = ((task or {}).get("active_launch") or {}).get("pipeline")
+    if task is not None and not declared:
+        ap.error("--task 缺 active_launch.pipeline 声明")
+    ledger = OperatorLedger(declared, runner="ad_video_sampling_workflow",
+                            task_id=((task or {}).get("active_launch") or {}).get("task_id"))
 
     # ---- 构建 + 入湖 ----
     build = None
     if args.build_nusc_root:
+        ledger.resolve("nusc_h265_rosbag_build", "ad_stage", route="build")
         build = _build_bags(args, out, env)
         if build is None:
             return 1
@@ -117,6 +145,14 @@ def main() -> int:
         if not _run("入湖", argv, out / "ingest.log", env):
             return 1
         prep["ingest_wall_s"] = round(time.perf_counter() - t0, 3)
+        ingest_metrics = out / "ingest_metrics.json"
+        if ingest_metrics.exists():   # 缺记录则入湖各步保持未绑定，核对不通过
+            ledger.absorb(json.loads(ingest_metrics.read_text(encoding="utf-8")).get("operator_execution"),
+                          route="ingest")
+    else:
+        ledger.waive(lambda s: s.get("route") in ("build", "ingest"), "复用已有入湖结果（--reuse-ingest）")
+    if not args.build_nusc_root:
+        ledger.waive(lambda s: s.get("route") == "build", "使用已有 bag，未跑构建段")
     from runner.ad_video_chain import validate_ingest_for_tier
     from runner.ad_video_gop_dataloader import load_ingest_result
     ingest = load_ingest_result(ingest_result)
@@ -127,7 +163,8 @@ def main() -> int:
     frozen = ingest["frozen_output"]
 
     # ---- 请求生成（单独计时，冻结后两路共用）----
-    from runner.ad_video_sampling import CANDIDATE_ID, freeze_sampling
+    from runner.ad_video_sampling import CANDIDATE_ID
+    freeze_sampling = ledger.resolve("ad_video_rt10_sampling", "ad_stage", route="requests")
     t0 = time.perf_counter()
     plan = freeze_sampling(frozen["frames_uri"], out / "requests", count=args.sample_count, seed=args.sample_seed)
     prep["request_generation_s"] = round(time.perf_counter() - t0, 6)
@@ -140,26 +177,31 @@ def main() -> int:
     # ---- 媒体表（单独计时）----
     t0 = time.perf_counter()
     args.reuse_media = None
+    ledger.resolve("ad_video_media_reference_import", "ad_stage", route="e")
     media_dir = _prepare_media(args, frozen, out, env_e)
     prep["media_prep_s"] = round(time.perf_counter() - t0, 3)
     if media_dir is None:
         return 1
 
-    def dataloader(name: str, paths: str, python: str | None, route_env: dict, extra: list[str]) -> Path | None:
+    def dataloader(name: str, paths: str, python: str | None, route_env: dict, extra: list[str],
+                   route: str) -> Path | None:
         result = out / f"dataloader_{name}_result.json"
         argv = ["scripts/pipelines/run_ad_video_gop_dataloader.py", "--frames-uri", frozen["frames_uri"],
                 "--streams-uri", frozen["streams_uri"], "--ingest-result", str(ingest_result),
-                "--request-file", req_file, "--paths", paths, "--batch-limit", "0", "--rounds", str(args.rounds),
+                "--request-file", req_file, "--paths", paths, "--batch-limit", "0", "--rounds", str(args.rounds), "--warmup", str(args.warmup),
                 *common, "--decode-threads", str(args.decode_threads), *extra,
                 "--out-dir", str(out / f"dataloader_{name}"), "--result-json", str(result),
                 "--metrics-json", str(out / f"dataloader_{name}_metrics.json")]
-        return result if _run(f"取帧 {name}", argv, out / f"dataloader_{name}.log", route_env, python=python) else None
+        if not _run(f"取帧 {name}", argv, out / f"dataloader_{name}.log", route_env, python=python):
+            return None
+        ledger.absorb(_load(result, "pipeline_ad_video_gop_dataloader").get("operator_execution"), route=route)
+        return result
 
     record = media_dir / MEDIA_RECORD
     engine = args.media_engine_path or json.loads(record.read_text(encoding="utf-8"))["engine_path"]
     e_res = dataloader("rt10_engine", "e", args.media_python, env_e,
                        ["--media-uri", str(media_dir / MEDIA_TABLE), "--media-engine-path", engine,
-                        "--media-build-record", str(record)])
+                        "--media-build-record", str(record)], "e")
     fb_res = None
     if args.fb_media_engine_path:
         # FB：同一媒体表、同一请求、同一宿主，只换引擎 .so（构建记录单独冻结，preflight 照样逐项核对）
@@ -169,8 +211,8 @@ def main() -> int:
         else:
             fb_res = dataloader("rt10_engine_fb", "e", args.media_python, env_e,
                                 ["--media-uri", str(media_dir / MEDIA_TABLE), "--media-engine-path",
-                                 args.fb_media_engine_path, "--media-build-record", str(fb_record)])
-    b2_res = dataloader("rt10_pyav_b2_diag", "b2", None, env, []) if args.diagnostic_b2 else None
+                                 args.fb_media_engine_path, "--media-build-record", str(fb_record)], "e_fb")
+    b2_res = dataloader("rt10_pyav_b2_diag", "b2", None, env, [], "b2_diag") if args.diagnostic_b2 else None
 
     # ---- B1 容器候选（同一冻结请求，对拍引擎）----
     from runner.ad_video_b1_container import OFFICIAL_SHA256_BY_FORMAT
@@ -180,7 +222,7 @@ def main() -> int:
     b1c_ok = False
     if not b1_pending:
         argv = ["scripts/pipelines/run_ad_video_b1_container_candidate.py", "--ingest-result", str(ingest_result),
-                "--requests", req_file, "--official", args.official, "--rounds", str(args.rounds), *common,
+                "--requests", req_file, "--official", args.official, "--rounds", str(args.rounds), "--warmup", str(args.warmup), *common,
                 "--out-dir", str(out / "b1c"), "--result-json", str(b1c_json)]
         if e_res is not None:
             argv += ["--compare", f"e={out / 'dataloader_rt10_engine' / 'ad_video_target_results.lance'}"]
@@ -213,12 +255,14 @@ def main() -> int:
             reasons.append(f"engine_route_{name}_not_ok: {routes[name]['failed_gates']}")
     if b1_pending:
         # GRAY12LE 版维护者 B1 未登记：如实记为待提供，不算失败，也不拿其它实现顶替
+        ledger.waive(lambda s: s.get("route") == "b1c", f"{args.video_profile} 版维护者 B1 尚未登记")
         routes["b1c"] = {"status": "pending_user_code",
                          "note": f"{args.video_profile} 版维护者 B1 official.py 尚未登记；登记后三路（B1 / B / FB）对比"}
     elif not b1c_json.exists():
         reasons.append("b1c_failed_to_run")
     else:
         b = json.loads(b1c_json.read_text(encoding="utf-8"))
+        ledger.absorb(b.get("operator_execution"), route="b1c")
         routes["b1c"] = {"status": b.get("status"), "failure_reasons": b.get("failure_reasons"),
                          "request_rollup_sha256": (b.get("requests") or {}).get("request_rollup_sha256"),
                          "results": b.get("results"), "compare_routes": b.get("compare_routes"),
@@ -237,6 +281,11 @@ def main() -> int:
     for name in ("e", "e_fb", "b1c"):
         if name in routes and routes[name].get("status") != "pending_user_code" and video.get(name) is None:
             reasons.append(f"{name}_video_processing_timing_missing: 子结果没有计时窗口记录")
+    operator_execution = ledger.report()
+    if operator_execution["consistent"] is False:
+        reasons.append("operator_execution_inconsistent: " + json.dumps(
+            {k: operator_execution[k] for k in ("unbound", "order_violations", "implicit")}, ensure_ascii=False))
+    write_operator_receipt(operator_execution, "ads")
     rollups = {n: r.get("request_rollup_sha256") for n, r in routes.items() if r.get("status") != "pending_user_code"}
     same_requests = bool(rollups) and all(v == plan["request_rollup_sha256"] for v in rollups.values())
     if not same_requests:
@@ -252,10 +301,10 @@ def main() -> int:
         "routes": routes, "main_routes": ["e"] + (["e_fb"] if args.fb_media_engine_path else []) + ["b1c"],
         "route_labels": {"b1c": "基线 B1（维护者 Lance + PyAV seek）", "e": "B（引擎，原版 FFmpeg）",
                          "e_fb": "FB（同一引擎，打七补丁的 FFmpeg）"}, "diagnostic_routes": ["b2"] if b2_res is not None else [],
-        "build": build,
+        "build": build, "operator_execution": operator_execution,
         "timing": {"analysis_scope": ANALYSIS_SCOPE, ANALYSIS_SCOPE: video, "other_stages": prep},
         "exec": {"worker_tensor_size": args.worker_tensor_size, "use_ray": args.use_ray, "ray_num_cpus": args.ray_num_cpus,
-                 "partitions": args.partitions, "udf_concurrency": args.udf_concurrency, "rounds": args.rounds,
+                 "partitions": args.partitions, "udf_concurrency": args.udf_concurrency, "rounds": args.rounds, "warmup": args.warmup,
                  "udf_batch_size": args.udf_batch_size, "decode_threads": args.decode_threads,
                  "engine_decoder_threads_env": env_e.get("LANCE_FFMPEG_DECODER_THREADS"),
                  "thread_env": {k: os.environ.get(k) for k in ("OMP_NUM_THREADS", "RAYON_NUM_THREADS", "TOKIO_WORKER_THREADS",

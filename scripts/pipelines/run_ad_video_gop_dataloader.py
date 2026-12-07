@@ -38,9 +38,9 @@ def _hc_event_tokens(uri: str | None) -> list[str] | None:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--frames-uri", required=True, help="M1 ad_video_frames.lance（固定版本）")
-    ap.add_argument("--streams-uri", required=True, help="M1 ad_video_streams.lance（固定版本）")
-    ap.add_argument("--ingest-result", required=True, help="M1 的 --result-json；内含冻结版本和 rollup")
+    ap.add_argument("--frames-uri", required=True, help="入湖产出的 ad_video_frames.lance（固定版本）")
+    ap.add_argument("--streams-uri", required=True, help="入湖产出的 ad_video_streams.lance（固定版本）")
+    ap.add_argument("--ingest-result", required=True, help="入湖的 --result-json；内含冻结版本和 rollup")
     ap.add_argument("--stream-root", help="streams 表 stream_key 的根目录；默认 streams 表所在目录（整个入湖目录拷到别的机器即可）")
     ap.add_argument("--out-dir", required=True)
     ap.add_argument("--shape", choices=("r1", "r2s", "r2g", "t10"), default="r1")

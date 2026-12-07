@@ -136,7 +136,7 @@
   "status": {
     "state": "candidate",
     "formal_matrix": false,
-    "note": "显式候选：按 11-03 裁定把挖掘主合同截到 H（+J 相机帧），I 检索 / 场景统计 / 回归集拆到 pipeline_ad_hardcase_query@v1。v1（pipeline_ad_hardcase_nuscenes@v1）原样保留且默认仍 inline 跑 A–I；本任务耗时不是 v1 的优化收益。",
+    "note": "显式候选：按主路径口径把挖掘主合同截到 H（+J 相机帧），I 检索 / 场景统计 / 回归集拆到 pipeline_ad_hardcase_query@v1。v1（pipeline_ad_hardcase_nuscenes@v1）原样保留且默认仍 inline 跑 A–I；本任务耗时不是 v1 的优化收益。",
     "entry": "scripts/pipelines/run_ad_hardcase.py --skip-stage-i"
   }
 }

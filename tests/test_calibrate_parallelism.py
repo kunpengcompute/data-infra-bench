@@ -1,4 +1,4 @@
-"""并行度标定器回归:只产建议、证据不足→insufficient_evidence(设计裁定 2026-07-22)。"""
+"""并行度标定器回归:只产建议、证据不足→insufficient_evidence。"""
 from __future__ import annotations
 
 from scripts.bench.calibrate_parallelism_policy import (
@@ -79,7 +79,7 @@ def test_fanout_interior_min_after_rebound_proposed():
     r = calibrate_fanout("media_fanout_video_v1", "objects", curve)
     assert r.status == "proposed", r
     assert r.evidence["argmin_F"] == 64 and r.proposed["units_per_partition"] == 16
-    assert r.proposed["peak_n_cap"] == 64  # 设计裁定 2026-07-24:防 units>1024 推 F>实测最优
+    assert r.proposed["peak_n_cap"] == 64  # 防 units>1024 推 F>实测最优
 
 
 def test_fanout_too_few_points_insufficient():

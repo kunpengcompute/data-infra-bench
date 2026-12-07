@@ -5,7 +5,7 @@
     "kind": "lance_pair",
     "producer": "pipeline_ad_video_rosbag_ingest",
     "required_freeze": ["frames_version", "frames_rollup_sha256", "streams_version", "streams_rollup_sha256", "stream_rollup_sha256"],
-    "notes": "M1 run_result.frozen_output 是唯一输入版本依据；M2 在计时外从磁盘重算两个表内容和每个外部 stream.bin 的文件 sha（不是表里存的 sha），任一不符拒绝运行。streams 表只存相对 stream_key，根目录由 --stream-root 给出（默认 streams 表所在目录），冻结指纹不含机器路径，整个入湖目录可拷到另一台机器复用；每次运行在计时外按 stream_root/stream_key 建本机 blob 绑定表供 H 读取。请求清单冻结为输出目录的 ad_video_requests.jsonl，跨 runner / 跨机复跑用 --request-file 复用。"
+    "notes": "入湖 run_result.frozen_output 是唯一输入版本依据；取帧阶段在计时外从磁盘重算两个表内容和每个外部 stream.bin 的文件 sha（不是表里存的 sha），任一不符拒绝运行。streams 表只存相对 stream_key，根目录由 --stream-root 给出（默认 streams 表所在目录），冻结指纹不含机器路径，整个入湖目录可拷到另一台机器复用；每次运行在计时外按 stream_root/stream_key 建本机 blob 绑定表供 H 读取。请求清单冻结为输出目录的 ad_video_requests.jsonl，跨 runner / 跨机复跑用 --request-file 复用。"
   },
   "pipeline": [
     {"stage": "F", "dj_ops": "ad_video_request_builder", "category": "mapper", "impl": "daft_native", "notes": "计时外生成并冻结"},
@@ -26,7 +26,7 @@
   },
   "timing": {
     "boundary": "start=内存中的冻结请求清单交给 daft.from_pylist；含 F join、G 规划、H 读取解码、I CPU 张量组装；stop=本查询窗口全部张量物化。不含请求生成、输入冻结复核、本机 blob 绑定、oracle、sha、落盘、golden。",
-    "udf_lifecycle": "per_query_window_cold：每个 Daft 查询窗口重新构造解码 UDF（Ray 重起 actor，实测 s10 udf_concurrency=4 时 B1/B2 各 200+ 个不同 worker pid），窗口耗时含 UDF/actor 冷启动；摊薄轴只有 batches_per_query。本档名为 cold_e2e（请求级端到端延迟基线）；常驻 worker 稳态吞吐是 M3 独立档 resident_worker_throughput，两档不得混算，也不得互相报加速比。",
+    "udf_lifecycle": "per_query_window_cold：每个 Daft 查询窗口重新构造解码 UDF（Ray 重起 actor，实测 s10 udf_concurrency=4 时 B1/B2 各 200+ 个不同 worker pid），窗口耗时含 UDF/actor 冷启动；摊薄轴只有 batches_per_query。本档名为 cold_e2e（请求级端到端延迟基线）；常驻 worker 稳态吞吐是独立档 resident_worker_throughput，两档不得混算，也不得互相报加速比。",
     "phases": "窗口内分两段记录：daft_fgh_s（Daft 查询物化成 Arrow，含 F/G 原生算子与 H UDF）与 i_assemble_s（driver Python/NumPy 组装张量）。",
     "tensor": {"device": "cpu", "dtype": "uint8", "color": "RGB24", "layout": "[history, camera, height, width, 3]，C 连续"},
     "not_measured": "NPU 消费"

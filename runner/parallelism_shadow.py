@@ -1,6 +1,6 @@
 """并行度策略 shadow 集成(P2 第一步):**只计算并记录**策略推荐,不改变执行参数。
 
-口径(设计裁定 2026-07-22):shadow → 观测策略推荐 vs 实际用值,攒信心;apply(逐条 ratify)才接管默认。
+口径:shadow → 观测策略推荐 vs 实际用值,攒信心;apply(逐条 ratify)才接管默认。
 本层有 IO(load policy)+ 归一化,与纯 resolver 分开;**永不抛异常**——shadow 坏了不能坏跑数。
 """
 from __future__ import annotations

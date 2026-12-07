@@ -28,7 +28,7 @@
           "pipeline_text_fineweb_full_min",
           "text_corpus_minhash_dedup"
         ],
-        "basis": "P-1 画像:α≈0.99/1.05、N*=1,分区净负收益(全局 shuffle/barrier 结构边界)",
+        "basis": "并行度画像:α≈0.99/1.05、N*=1,分区净负收益(全局 shuffle/barrier 结构边界)",
         "run": "sweep_x86_64_20260721_200340 / sweep_aarch64_20260721_195933",
         "sha": "03cc13b",
         "note": "性能建议非不变式:sweep 可显式 override 超过以测反扩展曲线"
@@ -55,7 +55,7 @@
           "audio_asr_prep_canonical",
           "audio_asr_prep_scale"
         ],
-        "basis": "复标(设计裁定 2026-07-24 批准,替代旧经验值 24):librispeech 1000 文件→6412 段,两机 F 曲线;units_per_partition=200 取 F=32 效率膝(6412/200≈33 分区),peak_n_cap=64 取重复测量真实最优",
+        "basis": "复标(替代旧经验值 24):librispeech 1000 文件→6412 段,两机 F 曲线;units_per_partition=200 取 F=32 效率膝(6412/200≈33 分区),peak_n_cap=64 取重复测量真实最优",
         "run": "media_fanout_0724/afcurve + audio_rep3_{aarch64,x86_64}",
         "sha": "2879647",
         "curve_median_s": {
@@ -71,7 +71,7 @@
         "peak_n_cap_evidence": "F=32/64 各 warmup=1+measured=3:ARM F64 中位收益 5.4%(区间不重叠)、x86 2.8%(F64 三轮全程快于 F32,收益稳定未被噪声吃掉)→ 两机均不回退 32,peak=64",
         "input_unit_note": "单位=切片段数(每段一个 ffmpeg 切片任务),非对象数;解析时 DataSize.unit 须为 segments",
         "recalibrate_note": "6412 段来自 1000 文件 fixed_interval_ms=1000;segment 数随切片间隔变,正式 scale/换 spec 前须复标",
-        "cpu_scope_note": "cpu_budget_range=null:fanout 最优 F 与核数无关(F=64 在 ARM160/x86192 两机同得),标定机核数远超旧 [1,64] 会误落 scope 外;真正封顶靠 peak_n_cap=64 + cpu_cap。(设计裁定 2026-07-24 提请复核)"
+        "cpu_scope_note": "cpu_budget_range=null:fanout 最优 F 与核数无关(F=64 在 ARM160/x86192 两机同得),标定机核数远超旧 [1,64] 会误落 scope 外;真正封顶靠 peak_n_cap=64 + cpu_cap。"
       },
       "workload_kind": "physical_segments"
     },
@@ -132,7 +132,7 @@
             "128": 28.06
           }
         },
-        "provenance_note": "证据实来自 run_two_layer_video_segments(scene runner),故归 scene 规则;keyframe 帧派生未测,另 draft(设计裁定 2026-07-25 证据归位)",
+        "provenance_note": "证据实来自 run_two_layer_video_segments(scene runner),故归 scene 规则;keyframe 帧派生未测,另 draft",
         "workload_kind": "physical_segments"
       },
       "workload_kind": "physical_segments"
@@ -163,8 +163,8 @@
         "run": "sweep_x86_64_20260721_200340",
         "sha": "03cc13b",
         "input_row_cap": "VOLC_INPUT_ROW_CAP=32000;正式 scale(unset cap)前须复标 rows_per_partition",
-        "cpu_scope_note": "cpu_budget_range 上界放开(原[1,32]误排默认 ray_cpus=64):N=min(ceil(rows/rpp),cpu,peak_n_cap),cpu>peak 时恒=peak → cpu-invariant,故高 cpu 覆盖成立且安全;best_N 于 ray_cpus=32 标定,cpu<peak 按 min(cpu,..) 缩放仍成立(设计裁定 2026-07-25 点4)",
-        "workload_kind_note": "仅 vector_emit 结构(vectorize);pdf/ad/laion 含域专属重算子=generic_row,不套此常数(设计裁定 2026-07-25)"
+        "cpu_scope_note": "cpu_budget_range 上界放开(原[1,32]误排默认 ray_cpus=64):N=min(ceil(rows/rpp),cpu,peak_n_cap),cpu>peak 时恒=peak → cpu-invariant,故高 cpu 覆盖成立且安全;best_N 于 ray_cpus=32 标定,cpu<peak 按 min(cpu,..) 缩放仍成立",
+        "workload_kind_note": "仅 vector_emit 结构(vectorize);pdf/ad/laion 含域专属重算子=generic_row,不套此常数"
       },
       "workload_kind": "vector_emit"
     },
@@ -194,8 +194,8 @@
         "run": "sweep_aarch64_20260721_195933",
         "sha": "03cc13b",
         "input_row_cap": "VOLC_INPUT_ROW_CAP=32000;正式 scale(unset cap)前须复标 rows_per_partition",
-        "cpu_scope_note": "cpu_budget_range 上界放开(原[1,32]误排默认 ray_cpus=64):N=min(ceil(rows/rpp),cpu,peak_n_cap),cpu>peak 时恒=peak → cpu-invariant,故高 cpu 覆盖成立且安全;best_N 于 ray_cpus=32 标定,cpu<peak 按 min(cpu,..) 缩放仍成立(设计裁定 2026-07-25 点4)",
-        "workload_kind_note": "仅 vector_emit 结构(vectorize);pdf/ad/laion 含域专属重算子=generic_row,不套此常数(设计裁定 2026-07-25)"
+        "cpu_scope_note": "cpu_budget_range 上界放开(原[1,32]误排默认 ray_cpus=64):N=min(ceil(rows/rpp),cpu,peak_n_cap),cpu>peak 时恒=peak → cpu-invariant,故高 cpu 覆盖成立且安全;best_N 于 ray_cpus=32 标定,cpu<peak 按 min(cpu,..) 缩放仍成立",
+        "workload_kind_note": "仅 vector_emit 结构(vectorize);pdf/ad/laion 含域专属重算子=generic_row,不套此常数"
       },
       "workload_kind": "vector_emit"
     },
@@ -233,7 +233,7 @@
           "video_scene": {"1": 84.05, "8": 9.77, "16": 6.48, "32": 4.0, "64": 3.36, "96": 3.64}
         },
         "peak_model_note": "峰=cpu(分区>核即 over-subscription 回落);N=min(对象数,cpu) 按构造不超核数,无过度分区风险。**32/64 两核预算点已验证峰=cpu,更高核数(>64)留 Scale 阶段复标**,不在本轮外推结论内。",
-        "two_budget_confirmed": "补 ray_num_cpus=32 第二核预算点(设计裁定 2026-07-28 裁定,非阻塞加固):两机×三模态**峰随核预算同步左移到 N=32**、plateau_starts_at_n=32 六条全中、N=48(1.5×cpu 不整除→末波 straggler)一致下陷、N=64(2×cpu)≈N=32(2 满波)、golden 守恒。'峰=cpu' 不再是单点外推——双预算点(32/64)钉死斜率 → N=min(对象数,cpu) 确认;N=cpu 恒落平台、且避开 1.5×cpu 的凹点。",
+        "two_budget_confirmed": "补 ray_num_cpus=32 第二核预算点(非阻塞加固):两机×三模态**峰随核预算同步左移到 N=32**、plateau_starts_at_n=32 六条全中、N=48(1.5×cpu 不整除→末波 straggler)一致下陷、N=64(2×cpu)≈N=32(2 满波)、golden 守恒。'峰=cpu' 不再是单点外推——双预算点(32/64)钉死斜率 → N=min(对象数,cpu) 确认;N=cpu 恒落平台、且避开 1.5×cpu 的凹点。",
         "cpu32_run": "objsweep_0727_cpu32/{audio,video,video_segments}_{aarch64,x86_64}(经 08a36ed→1890e1d 磁盘修复;audio/kf 于 8bde2fa,segments 于 1890e1d)",
         "curve_median_s_cpu32_x86_64": {
           "audio": {"1": 225.09, "16": 15.33, "32": 8.85, "48": 11.36, "64": 8.83},

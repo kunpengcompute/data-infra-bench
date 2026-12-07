@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""D2 修缮校验：core business pipeline 的算子不得使用 stub（设计裁定 2026-07-03 裁定③ fail 条件）。
+"""D2 修缮校验：core business pipeline 的算子不得使用 stub（fail 条件）。
 
 读 `configs/pipeline_classification.json` 的 core_business 名单 → 逐条 task JSON 取算子链 →
 `op_source_policy.find_stub_ops` 检出仍是 stub 的算子。任一 core pipeline 含 stub → exit 3。
@@ -56,7 +56,7 @@ def main() -> int:
 
     print(f"[check-op-sources] checked={checked} core pipelines, {len(bad)} 含 stub")
     if bad:
-        print("[check-op-sources] ❌ core pipeline 含 stub_todo（设计裁定③ fail 条件）——需接真算子或移出 core")
+        print("[check-op-sources] ❌ core pipeline 含 stub_todo（fail 条件）——需接真算子或移出 core")
         return 3
     print("[check-op-sources] ✅ 所有 core pipeline 无 stub")
     return 0

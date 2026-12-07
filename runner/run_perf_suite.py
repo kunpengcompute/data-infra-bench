@@ -167,7 +167,7 @@ def run_task(
 
 
 def _assert_no_silent_media_drop() -> None:
-    """禁止 benchmark 以 VOLC_OFFICIAL_MEDIA_DROP_ERRORS=1 运行（设计裁定 2026-08-05）。
+    """禁止 benchmark 以 VOLC_OFFICIAL_MEDIA_DROP_ERRORS=1 运行。
 
     该 env 会在官方媒体算子分支把"算子失败"静默转成"过滤掉"→ 重开静默丢行通道 →
     "0 行成功"被误当正常结果。benchmark 口径必须 loud fail,故设了就拒跑。

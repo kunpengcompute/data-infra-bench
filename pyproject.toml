@@ -64,7 +64,8 @@ vision-optional = [
   "scenedetect==0.7",
   "imagededup==0.3.3.post2",
 ]
-# 0.14.0 matches current xarch, xdj, and deployment requirements.
+# 0.14.0 matches current xarch, xdj, and deployment requirements. The conda builds install the
+# +cpu build from the pytorch CPU index (the PyPI build links CUDA torch); `==0.14.0` matches both.
 video-codec = ["torchcodec==0.14.0"]
 dev = [
   "pytest==9.1.1",

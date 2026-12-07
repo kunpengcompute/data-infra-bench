@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""并行度策略标定器:读 P-1 sweep / fanout 曲线 → **建议**标定常数(不自动改配置)。
+"""并行度策略标定器:读并行度 sweep / fanout 曲线 → **建议**标定常数(不自动改配置)。
 
-口径(设计裁定 2026-07-22):
+口径:
 - **只产建议、不写 policy**:输出 suggestions(proposed | insufficient_evidence | confirmed),
   人工 review 后手动 ratify 进 configs/parallelism_policy.json 并把 status 转 active。
 - **证据不足 → insufficient_evidence**:平曲线/固定开销主导/USL 不可信/点太少/无匹配报告,
@@ -129,7 +129,7 @@ def calibrate_fanout(rule_id: str, unit: str, curve: list[dict]) -> CalibrationS
     if not units:
         return CalibrationSuggestion(rule_id, "insufficient_evidence", {}, ev, "膝点缺 units 计数")
     upp = max(1, round(units / knee["F"]))
-    peak = pts[argmin]["F"]   # 实测最优 F = fanout 上限;防大 units 把 N 推过实测最优(设计裁定 2026-07-24)
+    peak = pts[argmin]["F"]   # 实测最优 F = fanout 上限;防大 units 把 N 推过实测最优
     ev["knee_F"], ev["basis"], ev["argmin_F"] = knee["F"], basis, peak
     return CalibrationSuggestion(rule_id, "proposed",
                                  {"units_per_partition": upp, "peak_n_cap": peak}, ev,

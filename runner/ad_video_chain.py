@@ -151,7 +151,9 @@ def bag_freeze_matches(ingest: Mapping[str, Any]) -> bool:
     if profile != "rgb24":
         slot = (slot.get("profiles") or {}).get(profile) or {}
     expected = slot.get("bag_rollup_sha256")
-    return bool(expected) and (ingest.get("fingerprints") or {}).get("bag_rollup_sha256") == expected
+    if not expected:   # 首次构建确立冻结值：只认本档配置允许、且入湖结果自己标明 first_build 的
+        return bool(slot.get("freeze_on_first_build")) and scope.get("freeze_state") == "first_build"
+    return (ingest.get("fingerprints") or {}).get("bag_rollup_sha256") == expected
 
 
 def chain_coverage(dataloaders: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
@@ -272,5 +274,5 @@ def build_chain_result(ingest_result: str | Path, dataloader_results: Mapping[st
                         for s, p in sorted(dataloader_results.items())]],
             "route_comparison": route_comparison(dls), "media": dict(media) if media else None,
             "formal_perf": False,
-            "perf_note": "正确性验收；route_comparison 只作诊断，性能结论按 M3 规则在目标机采集",
+            "perf_note": "正确性验收；route_comparison 只作诊断，性能结论按常驻 worker 吞吐口径在目标机采集",
             "timing": TIMING, "gates": checked, "lance_outputs": outputs, "primary_output": "ad_video_frames"}

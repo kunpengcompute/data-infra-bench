@@ -18,11 +18,15 @@ def test_video_candidate_requires_explicit_filter_scope_and_preserves_stage_orde
     with pytest.raises(ValueError, match="scope"):
         validate_candidate_pipeline("video", pipeline("video"))
     changed = pipeline("video")
-    changed[2], changed[3] = changed[3], changed[2]
+    changed[2], changed[4] = changed[4], changed[2]  # 先按时长切再按场景切：打乱了切分顺序
     with pytest.raises(ValueError, match="chain"):
         validate_candidate_pipeline("video", changed, duration_filter_scope="segment")
+    # v1 把时长过滤声明在对象层、场景切分之前（与默认执行器一致），候选按名取步骤，两种顺序都接受
+    filter_first = pipeline("video")
+    filter_first[2], filter_first[3] = filter_first[3], filter_first[2]
     for scope in ("segment", "source"):
         validate_candidate_pipeline("video", pipeline("video"), duration_filter_scope=scope)
+        validate_candidate_pipeline("video", filter_first, duration_filter_scope=scope)
 
 
 @pytest.mark.parametrize("extra", [["--candidate-executor", "local"],

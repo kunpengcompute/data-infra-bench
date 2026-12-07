@@ -2,7 +2,7 @@
 算子注册表：dj_ops → 元数据 + Python 可调用工厂。
 
 职责：
-1. OPERATOR_CATALOG：P0 文本算子业务元数据（与火山 LAS 名称、相似度对齐）
+1. OPERATOR_CATALOG：P0 文本算子业务元数据（业务算子名称 las_name 与相似度）
 2. resolve_mapper_fn / resolve_filter_fn：供 pipeline_builder 与 probe_timing 调用
 3. assert_pipeline_supported：跑 benchmark 前校验 task.pipeline[]
 
@@ -53,11 +53,11 @@ class OperatorMeta:
     dj_ops: str
     las_name: str
     category: str  # mapper | filter
-    similarity: int  # 与火山算子相似度 0–100
+    similarity: int  # 与对应业务算子的相似度 0–100
     similarity_tier: str
     resource_shape: tuple[str, ...] = ("cpu",)
     barrier: str = "none"  # 未来 stage 物化点标记
-    # C2 可执行 Benchmark Spec(设计裁定 2026-07-30):OperatorMeta 是唯一算子元数据源,此处扩可选字段。
+    # C2 可执行 Benchmark Spec:OperatorMeta 是唯一算子元数据源,此处扩可选字段。
     business_stage: str | None = None       # 业务阶段(clean/dedup/vectorize/transcode/segment/...)
     micro_ops: tuple[str, ...] = ()          # 微操作**可审计标签**(decode/ffmpeg_spawn/resize/model_encode/…),非独立耗时
 
@@ -454,7 +454,7 @@ OPERATOR_CATALOG: dict[str, OperatorMeta] = {
         barrier="anti_join",
     ),
     # AD 样本索引对齐：left-join 列式 nuScenes 索引表 → 组装 ad_index_json。
-    # 替代 ad_sensor_align_mapper 的逐行 7GB dict 查（P-4 反扩展修复）。Daft only。
+    # 替代 ad_sensor_align_mapper 的逐行 7GB dict 查（反扩展修复）。Daft only。
     "ad_index_lookup_join": OperatorMeta(
         dj_ops="ad_index_lookup_join",
         las_name="样本索引对齐（left-join 列式 nuScenes 索引）",
@@ -466,8 +466,56 @@ OPERATOR_CATALOG: dict[str, OperatorMeta] = {
     ),
 }
 
+# PDF 三个抽取算子早已是真实现（pdfplumber / tesseract），元数据描述随之更正。
+for _dj, _las in (("pdf_parse_mapper", "PDF 文本层解析（pdfplumber 行级块）"),
+                  ("pdf_ocr_mapper", "PDF OCR 兜底（pdf2image + tesseract 带坐标）"),
+                  ("pdf_table_extract_mapper", "PDF 表格检测与抽取（pdfplumber find_tables）")):
+    OPERATOR_CATALOG[_dj] = _dataclasses.replace(OPERATOR_CATALOG[_dj], las_name=_las,
+                                                 similarity_tier="Daft专属（DJ核心无对应）")
 
-# ── C2 可执行 Benchmark Spec:业务阶段 + 微操作标签(设计裁定 2026-07-30)──
+
+def _daft_only(dj_ops: str, las_name: str, category: str,
+               resource_shape: tuple[str, ...] = ("cpu", "io")) -> OperatorMeta:
+    return OperatorMeta(dj_ops=dj_ops, las_name=las_name, category=category, similarity=0,
+                        similarity_tier="Daft专属（DJ核心无对应）", resource_shape=resource_shape)
+
+
+# 两层 / 分阶段执行器里的算子（音频切分、AD 视频处理、Lance 向量检索）。category 与各任务声明一致
+# （assert_pipeline_supported 逐步核对）。实现绑定见文末 OP_IMPLS。
+for _m in (
+    _daft_only("audio_segment_mapper", "音频按切分规格物理切段（ffmpeg）", "fanout"),
+    # AD 构建与入湖（A–E）
+    _daft_only("nusc_h265_rosbag_build", "nuScenes 原图 → H.265 → rosbag 构建", "source", ("cpu", "encode", "io")),
+    _daft_only("rosbag_manifest_read", "rosbag 清单读取（冻结 bag 清单）", "source"),
+    _daft_only("rosbag_topic_extract", "rosbag 相机 topic 解包（每帧一行）", "mapper"),
+    _daft_only("h265_nal_parse", "H.265 NAL 起始码切分与类型判定", "mapper"),
+    _daft_only("h265_frame_offset_compute", "H.265 帧序号、offset 与 GOP 起止", "mapper"),
+    _daft_only("h265_frame_offset_index", "H.265 帧 offset 索引（旧任务名）", "mapper"),
+    _daft_only("h265_stream_assemble", "按流拼 Annex-B 码流与 sha256", "aggregate"),
+    _daft_only("video_frame_quality_join", "帧表 join sample_data 与质量失败码", "join"),
+    # AD 视频处理（F–I）
+    _daft_only("ad_video_request_builder", "多相机历史请求生成（r1/r2/t10）", "mapper"),
+    _daft_only("ad_video_rt10_sampling", "随机 clip × 10 Hz 时间格请求采样（rt10）", "mapper"),
+    _daft_only("ad_video_media_reference_import", "引擎 media-reference 表导入（计时外）", "source"),
+    _daft_only("ad_video_frame_lookup_join", "请求 ⋈ 帧索引", "join"),
+    _daft_only("ad_video_gop_deduplicate", "批内 (stream, GOP) 去重", "aggregate"),
+    _daft_only("ad_video_adjacent_gop_coalesce", "同批同流相邻 GOP 区间合并", "window"),
+    _daft_only("ad_video_pyav_b1_decode", "PyAV 逐目标 GOP 区间解码（B1 旧路线）", "udf", ("cpu", "decode")),
+    _daft_only("ad_video_pyav_b2_decode", "PyAV 唯一 GOP 解码（B2 对照）", "udf", ("cpu", "decode")),
+    _daft_only("ad_video_pyav_seq_decode", "PyAV 从流起点顺序解码（无索引对照）", "udf", ("cpu", "decode")),
+    _daft_only("ad_video_media_engine_decode", "Lance 动态库引擎 read_frames_batch 解码", "udf", ("cpu", "decode")),
+    _daft_only("ad_video_b1_container_build", "B1 容器准备（stream.bin 封装 CFR MP4，计时外）", "source"),
+    _daft_only("ad_video_b1_container_decode", "B1 维护者 Lance + PyAV seek 解码", "udf", ("cpu", "decode")),
+    _daft_only("ad_video_worker_tensor_assemble", "公共缩放 + worker 内张量组装", "udf", ("cpu", "resize")),
+    _daft_only("ad_video_tensor_assemble", "driver 上 NumPy 张量组装（停表点）", "mapper"),
+    # Lance 向量检索
+    _daft_only("lance_vector_index_build", "Lance 向量索引构建（IVF 系列）", "stage", ("cpu", "memory")),
+    _daft_only("lance_vector_search", "Lance 向量检索（nprobes 扫描、召回与端到端）", "stage", ("cpu", "memory")),
+):
+    OPERATOR_CATALOG[_m.dj_ops] = _m
+
+
+# ── C2 可执行 Benchmark Spec:业务阶段 + 微操作标签──
 # 微操作是**可审计标签**(不是独立耗时);business_stage 是粗粒度业务阶段。合并进 OperatorMeta(唯一源),
 # 不新建第二套注册表。缺此表的 dj_ops → spec 编译时 loud fail(见 runner/benchmark_spec.py)。
 _BUSINESS_META: dict[str, tuple[str, tuple[str, ...]]] = {
@@ -529,6 +577,34 @@ _BUSINESS_META: dict[str, tuple[str, tuple[str, ...]]] = {
     "ad_index_mapper": ("ad_index", ("index_build", "io")),
     "ad_sensor_align_mapper": ("ad_align", ("sensor_align", "io")),
     "ad_index_lookup_join": ("ad_join", ("index_lookup", "join_shuffle", "io")),
+    # audio 切分
+    "audio_segment_mapper": ("audio_segment", ("ffmpeg_spawn", "segment_slice")),
+    # ad video 构建 / 入湖 / 视频处理
+    "nusc_h265_rosbag_build": ("ad_build", ("image_decode", "h265_encode", "rosbag_write")),
+    "rosbag_manifest_read": ("ad_ingest", ("manifest_read", "io")),
+    "rosbag_topic_extract": ("ad_ingest", ("rosbag_parse", "io")),
+    "h265_nal_parse": ("ad_ingest", ("nal_parse",)),
+    "h265_frame_offset_compute": ("ad_ingest", ("window_scan", "offset_index")),
+    "h265_frame_offset_index": ("ad_ingest", ("window_scan", "offset_index")),
+    "h265_stream_assemble": ("ad_ingest", ("list_agg", "stream_write", "hash")),
+    "video_frame_quality_join": ("ad_ingest", ("join_shuffle", "filter_predicate")),
+    "ad_video_request_builder": ("ad_request", ("request_plan",)),
+    "ad_video_rt10_sampling": ("ad_request", ("request_plan", "random_sample")),
+    "ad_video_media_reference_import": ("ad_media_prep", ("media_import", "io")),
+    "ad_video_frame_lookup_join": ("ad_lookup", ("join_shuffle", "index_lookup")),
+    "ad_video_gop_deduplicate": ("ad_gop_plan", ("hash_shuffle", "dedup")),
+    "ad_video_adjacent_gop_coalesce": ("ad_gop_plan", ("window_scan", "range_merge")),
+    "ad_video_pyav_b1_decode": ("ad_decode", ("blob_read", "h265_decode")),
+    "ad_video_pyav_b2_decode": ("ad_decode", ("blob_read", "h265_decode")),
+    "ad_video_pyav_seq_decode": ("ad_decode", ("blob_read", "h265_decode")),
+    "ad_video_media_engine_decode": ("ad_decode", ("blob_read", "h265_decode", "native_engine")),
+    "ad_video_b1_container_build": ("ad_media_prep", ("ffmpeg_spawn", "mux", "io")),
+    "ad_video_b1_container_decode": ("ad_decode", ("blob_read", "demux", "h265_decode")),
+    "ad_video_worker_tensor_assemble": ("ad_tensor", ("swscale_resize", "tensor_copy")),
+    "ad_video_tensor_assemble": ("ad_tensor", ("tensor_copy",)),
+    # Lance 向量检索
+    "lance_vector_index_build": ("vector_index", ("kmeans", "quantize", "lance_write")),
+    "lance_vector_search": ("vector_search", ("ann_search", "rerank", "recall_eval")),
     # 摄入 / fanout / sink
     "download_file_mapper": ("ingest", ("download_io",)),
     "explode": ("fanout", ("explode_fanout", "hash_shuffle")),
@@ -803,3 +879,104 @@ def pipeline_media_key(pipeline: list[dict[str, Any]]) -> str | None:
         if key:
             return key
     return None
+
+
+# ── 非逐行执行器的实现绑定────────────────────────────────────────
+# 逐行算子（mapper: str→str / filter: str→bool）仍由 resolve_mapper_fn / resolve_filter_fn 解析。
+# 一行变多行、一个文档出多张表、分阶段的执行器（PDF 两层、音视频切分与代表帧、AD 视频处理、
+# Lance 向量检索）按「算子名 + 调用契约」在这里取实现，执行器只做编排。task 声明的每一步都必须经
+# runner/op_ledger.py 绑定到这里的实现，结果里写 operator_execution，正式入口核对声明 = 执行。
+@dataclass(frozen=True)
+class ImplRef:
+    """target：callable 为 "module:attr"；script 为仓库相对脚本路径；worker_op 为 worker 子命令名。"""
+
+    target: str
+    kind: str = "callable"
+
+
+_PDF = "runner.two_layer_pdf"
+_ADV = "runner.ad_video_gop_dataloader"
+_ADI = "runner.ad_video_rosbag_ingest"
+OP_IMPLS: dict[tuple[str, str], ImplRef] = {
+    # PDF：pdf_page = 单页抽取（page 对象 → 块/表），pdf_document = 文档级（块 → chunk、文本 → 向量），
+    # pdf_tables = 写派生表。
+    ("pdf_parse_mapper", "pdf_page"): ImplRef(f"{_PDF}:_extract_text_layer_blocks"),
+    ("pdf_ocr_mapper", "pdf_page"): ImplRef(f"{_PDF}:_ocr_page_blocks"),
+    ("pdf_table_extract_mapper", "pdf_page"): ImplRef(f"{_PDF}:_extract_page_tables"),
+    ("text_chunk_mapper", "pdf_document"): ImplRef(f"{_PDF}:chunk_blocks"),
+    ("bge_vectorize_mapper", "pdf_document"): ImplRef("ops.vectorize_ops:dj_bge_vectorize_vec"),
+    ("write_lance", "pdf_tables"): ImplRef(f"{_PDF}:write_pdf_table"),
+    # 音频：对象层存活对象 → 按切分规格物理切段并写 audio_segments
+    ("audio_segment_mapper", "audio_fanout"): ImplRef("runner.two_layer_audio:daft_audio_fanout"),
+    # 视频：切分层（单文件 → 片段目录）与代表帧层（片段 → 中点帧）
+    ("video_split_by_scene_mapper", "video_fanout"): ImplRef("ops.video_ops:dj_video_split_by_scene"),
+    ("video_split_by_duration_mapper", "video_fanout"): ImplRef("ops.video_ops:dj_video_split_by_duration"),
+    ("video_extract_frames_mapper", "video_frame"): ImplRef(
+        "runner.two_layer_video_segments:decode_representative_frame"),
+    # AD 构建、入湖
+    ("nusc_h265_rosbag_build", "ad_stage"): ImplRef("scripts/data/build_nusc_h265_rosbag.py", "script"),
+    ("rosbag_manifest_read", "ad_stage"): ImplRef(f"{_ADI}:_a_read"),
+    ("rosbag_topic_extract", "ad_stage"): ImplRef(f"{_ADI}:_b_extract"),
+    ("h265_nal_parse", "ad_stage"): ImplRef(f"{_ADI}:_c_index"),
+    ("h265_frame_offset_compute", "ad_stage"): ImplRef(f"{_ADI}:_c_index"),
+    ("h265_frame_offset_index", "ad_stage"): ImplRef(f"{_ADI}:_c_index"),
+    ("h265_stream_assemble", "ad_stage"): ImplRef(f"{_ADI}:_c_index"),
+    ("video_frame_quality_join", "ad_stage"): ImplRef(f"{_ADI}:_d_quality"),
+    ("write_lance", "ad_ingest_tables"): ImplRef(f"{_ADI}:_e_write"),
+    # AD 视频处理
+    ("ad_video_request_builder", "ad_stage"): ImplRef(f"{_ADV}:build_requests"),
+    ("ad_video_rt10_sampling", "ad_stage"): ImplRef("runner.ad_video_sampling:freeze_sampling"),
+    ("ad_video_media_reference_import", "ad_stage"): ImplRef(
+        "scripts/data/build_ad_video_media_reference.py", "script"),
+    ("ad_video_frame_lookup_join", "ad_stage"): ImplRef(f"{_ADV}:_resolved_df"),
+    ("ad_video_gop_deduplicate", "ad_stage"): ImplRef(f"{_ADV}:_gop_plan"),
+    ("ad_video_adjacent_gop_coalesce", "ad_stage"): ImplRef(f"{_ADV}:_gop_plan"),
+    ("ad_video_pyav_b1_decode", "ad_stage"): ImplRef(f"{_ADV}:_make_b1"),
+    ("ad_video_pyav_b2_decode", "ad_stage"): ImplRef(f"{_ADV}:_make_b2"),
+    ("ad_video_pyav_seq_decode", "ad_stage"): ImplRef(f"{_ADV}:_make_seq"),
+    ("ad_video_media_engine_decode", "ad_stage"): ImplRef(f"{_ADV}:_make_e"),
+    ("ad_video_b1_container_build", "ad_stage"): ImplRef("runner.ad_video_b1_container:build_b1c_media"),
+    ("ad_video_b1_container_decode", "ad_stage"): ImplRef("runner.ad_video_b1_container:_make_b1c"),
+    ("ad_video_worker_tensor_assemble", "ad_stage"): ImplRef(f"{_ADV}:_make_tensor_stage"),
+    ("ad_video_tensor_assemble", "ad_stage"): ImplRef(f"{_ADV}:assemble_tensors"),
+    ("write_lance", "ad_result_table"): ImplRef(f"{_ADV}:_write_lance"),
+    # Lance 向量检索：在被测 Lance 环境的 worker 子进程里执行（runner/vector_bench_run.py worker --op）
+    ("lance_vector_index_build", "vector_worker"): ImplRef("build", "worker_op"),
+    ("lance_vector_search", "vector_worker"): ImplRef("query", "worker_op"),
+}
+
+
+def _load_target(target: str) -> Any:
+    import importlib
+
+    module, _, attr = target.partition(":")
+    if not module or not attr:
+        raise ValueError(f"实现引用须为 module:attr，实际 {target!r}")
+    obj: Any = importlib.import_module(module)
+    for part in attr.split("."):
+        obj = getattr(obj, part)
+    if not callable(obj):
+        raise TypeError(f"实现引用 {target!r} 不可调用")
+    return obj
+
+
+def resolve_impl(dj_ops: str, contract: str, step: dict[str, Any] | None = None) -> tuple[Any, dict[str, Any]]:
+    """按 (算子名, 调用契约) 取实现，返回 (实现, 来源记录)。
+
+    task 步骤里的 impl_ref（"module:attr"）可替换默认实现，用于独立登记的优化版本；只允许替换已登记的
+    callable 绑定，并在来源记录里标为 variant=task_impl_ref。默认实现永远是这里登记的那一份。
+    """
+    if dj_ops not in OPERATOR_CATALOG:
+        raise KeyError(f"dj_ops {dj_ops!r} 不在 OPERATOR_CATALOG")
+    ref = OP_IMPLS.get((dj_ops, contract))
+    if ref is None:
+        known = sorted(c for (d, c) in OP_IMPLS if d == dj_ops)
+        raise KeyError(f"{dj_ops!r} 没有 {contract!r} 契约的实现绑定（已登记：{known}）")
+    target, variant = ref.target, "default"
+    override = (step or {}).get("impl_ref")
+    if override:
+        if ref.kind != "callable":
+            raise ValueError(f"{dj_ops!r}/{contract!r} 是 {ref.kind}，不能用 impl_ref 替换")
+        target, variant = str(override), "task_impl_ref"
+    impl = _load_target(target) if ref.kind == "callable" else target
+    return impl, {"dj_ops": dj_ops, "contract": contract, "kind": ref.kind, "impl": target, "variant": variant}

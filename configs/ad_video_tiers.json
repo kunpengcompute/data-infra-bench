@@ -73,6 +73,7 @@
   "s100": {
    "from_scene_tier": "s100",
    "bag_rollup_sha256": null,
+   "_bag_rollup_note": "rgb24 编码加 pools=none:frame-threads=1（x265 单线程，与 gray12le 相同）：多线程 x265 同输入两次可能差 1 个 bag，单线程时同一环境连建两次逐 bag 一致。公开版不附冻结值，首次构建后由使用者冻结",
    "profiles": {
     "gray12le": {
      "bag_rollup_sha256": null

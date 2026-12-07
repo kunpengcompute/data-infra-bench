@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from runner.ad_video_common import (MSGTYPE, bag_rollup, default_stream_root, describe_au, load_video_tier,
-                                    sha256_file, stream_file, stream_key_for, topic_for)
+                                    sha256_file, sha256_files, stream_file, stream_key_for, topic_for)
 
 DEFAULT_TIERS_CONFIG = Path(__file__).resolve().parents[1] / "configs" / "ad_video_tiers.json"
 OUTPUT_TABLES = ("ad_video_frames", "ad_video_streams", "ad_video_failures")
@@ -53,6 +53,8 @@ def verify_bags(bag_dir: Path, tier: dict[str, Any], mode: str = "sha") -> dict[
     """按 bag_manifest 复核每个 bag 的字节数（mode=size）或 sha256（mode=sha）；rollup 对上已提交值才算冻结。
 
     已冻结而 rollup 对不上 = 输入被换，直接失败；分档尚未冻结（rollup=null）时照常跑，但 formal=false（仅诊断）。
+    例外：分档配置 freeze_on_first_build=true（尚无任何机器建过该档）时，本次 bag 的 rollup 即确立冻结值，
+    formal 照常判定，结果标 freeze_state=first_build；该值须随后写回配置，之后的运行按它核对。
     """
     mpath = bag_dir / "bag_manifest.json"
     if not mpath.is_file():
@@ -61,14 +63,17 @@ def verify_bags(bag_dir: Path, tier: dict[str, Any], mode: str = "sha") -> dict[
     if man.get("names_sha256") != tier["names_sha256"]:
         raise ValueError(f"{mpath} 的 scene 范围与分档 {tier['tier']} 不符（names_sha256 不同）")
     root = bag_dir.parent
-    bad = []
+    bad, to_hash = [], []
     for b in man["bags"]:
         p = root / b["rel_path"]
         if not p.is_file():
             bad.append({"bag": b["name"], "problem": "missing"})
         elif p.stat().st_size != b["bytes"]:
             bad.append({"bag": b["name"], "problem": "size", "want": b["bytes"], "got": p.stat().st_size})
-        elif mode == "sha" and sha256_file(p) != b["sha256"]:
+        elif mode == "sha":
+            to_hash.append((b, p))
+    for (b, _), sha in zip(to_hash, sha256_files([p for _, p in to_hash])):
+        if sha != b["sha256"]:
             bad.append({"bag": b["name"], "problem": "sha256"})
     if bad:
         raise ValueError(f"bag 复核失败（不缩小范围、不跳过）：{bad[:5]}")
@@ -77,8 +82,10 @@ def verify_bags(bag_dir: Path, tier: dict[str, Any], mode: str = "sha") -> dict[
     if frozen and frozen != rollup:
         raise ValueError(f"分档 {tier['tier']} 已冻结 bag rollup={frozen[:16]}…，现有 bag rollup={rollup[:16]}…；"
                          f"输入被换，拒绝运行")
+    first = bool(tier.get("freeze_on_first_build")) and not frozen
+    state = "frozen" if frozen else ("first_build" if first else "unfrozen")
     return {"mode": mode, "n_bags": len(man["bags"]), "rollup_sha256": rollup, "frozen_rollup_sha256": frozen,
-            "verified": True, "formal": bool(frozen) and mode == "sha", "manifest": man}
+            "freeze_state": state, "verified": True, "formal": bool(frozen or first) and mode == "sha", "manifest": man}
 
 
 # ============================================================================ 计划 + 执行
@@ -417,10 +424,12 @@ def stream_files_check(streams_uri: str | Path, stream_root: str | Path | None =
     rows = ds.to_table(
         columns=["stream_id", "stream_key", "stream_bytes", "stream_sha256"]).to_pylist()
     lines, mismatches = [], []
-    for r in rows:
-        p = stream_file(root, r["stream_key"])
-        if p.is_file():
-            n, sha = p.stat().st_size, sha256_file(p)
+    paths = [stream_file(root, r["stream_key"]) for r in rows]
+    present = [p for p in paths if p.is_file()]
+    shas = dict(zip(present, sha256_files(present)))
+    for r, p in zip(rows, paths):
+        if p in shas:
+            n, sha = p.stat().st_size, shas[p]
         else:
             n, sha = -1, "missing"
         if n != int(r["stream_bytes"]) or sha != r["stream_sha256"]:
@@ -579,14 +588,26 @@ def run_ad_video_ingest(tables_dir: str, bag_root: str, out_dir: str, *, tier: s
     udfs = _make_udfs(tier_spec["cameras"])
     import rosbags.highlevel  # noqa: F401 — 导入成本不进计时窗口
 
+    # A–E 各段的实现取自注册表（runner/op_ledger.py 开放记录，上层工作流按任务声明核对）
+    from runner.op_ledger import OperatorDeclarationError, OperatorLedger
+    ledger = OperatorLedger(None, runner="ad_video_rosbag_ingest")
+    a_read = ledger.resolve("rosbag_manifest_read", "ad_stage")
+    b_extract = ledger.resolve("rosbag_topic_extract", "ad_stage")
+    c_parts = [ledger.resolve(n, "ad_stage")
+               for n in ("h265_nal_parse", "h265_frame_offset_compute", "h265_stream_assemble")]
+    if any(f is not c_parts[0] for f in c_parts):
+        raise OperatorDeclarationError("C 段 NAL 切分 / offset / 拼流由同一实现完成，三个算子须绑定同一实现")
+    d_quality = ledger.resolve("video_frame_quality_join", "ad_stage")
+    e_write = ledger.resolve("write_lance", "ad_ingest_tables")
+
     meter.start()
     t0 = time.perf_counter()
     holder: dict[str, Any] = {}
-    stages = [("a_read", lambda: holder.__setitem__("bags", _a_read(ctx))),
-              ("b_extract", lambda: _b_extract(ctx, holder["bags"], udfs)),
-              ("c_index", lambda: _c_index(ctx, udfs)),
-              ("d_quality", lambda: _d_quality(ctx)),
-              ("e_write", lambda: _e_write(ctx))]
+    stages = [("a_read", lambda: holder.__setitem__("bags", a_read(ctx))),
+              ("b_extract", lambda: b_extract(ctx, holder["bags"], udfs)),
+              ("c_index", lambda: c_parts[0](ctx, udfs)),
+              ("d_quality", lambda: d_quality(ctx)),
+              ("e_write", lambda: e_write(ctx))]
     for name, fn in stages:
         with _Stage(ctx, name):
             fn()
@@ -608,7 +629,7 @@ def run_ad_video_ingest(tables_dir: str, bag_root: str, out_dir: str, *, tier: s
         "status": "ok",
         "formal": formal,
         "exec_runner": "ray" if ctx.is_ray else "local",   # 实际 Daft 执行器（只记元数据，不改计算）
-        "scope": {"frozen": bool(bags["frozen_rollup_sha256"]), "tier": tier,
+        "scope": {"frozen": bool(bags["frozen_rollup_sha256"]), "freeze_state": bags["freeze_state"], "tier": tier,
                   "scene_names_sha256": tier_spec["names_sha256"], "n_scenes": len(scene_tokens),
                   **({"video_profile": profile} if profile != "rgb24" else {})},
         "fingerprints": {"input_fingerprint": hashlib.sha256(
@@ -619,7 +640,7 @@ def run_ad_video_ingest(tables_dir: str, bag_root: str, out_dir: str, *, tier: s
                          "stream_rollup_sha256": stream_rollup},
         "fingerprints_consistent": {"bag_rollup_sha256": bags["verified"]},
         "bag_verify": {"mode": bags["mode"], "verified": bags["verified"],
-                       "frozen_rollup_sha256": bags["frozen_rollup_sha256"]},
+                       "frozen_rollup_sha256": bags["frozen_rollup_sha256"], "freeze_state": bags["freeze_state"]},
         "bag_manifest": str((bag_dir / "bag_manifest.json").resolve()),
         "gop_size": gop_size,
         "stages_run": [n for n, _ in stages],
@@ -651,4 +672,5 @@ def run_ad_video_ingest(tables_dir: str, bag_root: str, out_dir: str, *, tier: s
             "bag_verify": {k: v for k, v in bags.items() if k != "manifest"},
             "partitions": partitions, "stage_metrics": ctx.stage_metrics,
             "stage_s": {k: v["wall_s"] for k, v in ctx.stage_metrics.items()},
-            "total_s": total_s, "peak_rss_mb": peak, "summary": summary, "run_result": run_result}
+            "total_s": total_s, "peak_rss_mb": peak, "summary": summary, "run_result": run_result,
+            "operator_execution": ledger.report()}

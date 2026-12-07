@@ -45,6 +45,26 @@ WINDOWS = [{"round": 0, "window": 0, "n_batches": 1, "wall_s": 0.4}, {"round": 0
            {"round": 1, "window": 0, "n_batches": 1, "wall_s": 0.3}, {"round": 1, "window": 1, "n_batches": 1, "wall_s": 0.1}]
 
 
+# 子脚本按注册表绑定后上报的执行记录（与真实入湖 / 取帧 / B1 子脚本的绑定顺序相同）
+INGEST_STAGES = [("rosbag_manifest_read", "ad_stage"), ("rosbag_topic_extract", "ad_stage"),
+                 ("h265_nal_parse", "ad_stage"), ("h265_frame_offset_compute", "ad_stage"),
+                 ("h265_stream_assemble", "ad_stage"), ("video_frame_quality_join", "ad_stage"),
+                 ("write_lance", "ad_ingest_tables")]
+ENGINE_STAGES = [("ad_video_frame_lookup_join", "ad_stage"), ("ad_video_media_engine_decode", "ad_stage"),
+                 ("ad_video_worker_tensor_assemble", "ad_stage"), ("write_lance", "ad_result_table")]
+B1C_STAGES = [("ad_video_b1_container_build", "ad_stage"), ("ad_video_frame_lookup_join", "ad_stage"),
+              ("ad_video_b1_container_decode", "ad_stage"), ("ad_video_worker_tensor_assemble", "ad_stage"),
+              ("write_lance", "ad_result_table")]
+
+
+def child_report(stages):
+    from runner.op_ledger import OperatorLedger
+    ledger = OperatorLedger(None, runner="fake_child")
+    for name, contract in stages:
+        ledger.resolve(name, contract)
+    return ledger.report()
+
+
 @pytest.mark.parametrize("failure", [None, "build", "ingest", "engine", "b1c", "rollup", "missing_result", "no_windows"])
 def test_single_parent_calls_construction_ingest_and_both_routes_and_propagates_failures(tmp_path, monkeypatch, failure):
     from scripts.pipelines import run_ad_video_sampling_candidate as S
@@ -67,15 +87,19 @@ def test_single_parent_calls_construction_ingest_and_both_routes_and_propagates_
         if arguments[0].endswith("run_ad_video_ingest.py"):
             body = {"pipeline_ad_video_rosbag_ingest": {"scope": {"tier": "s0"}, "status": "ok", "formal": True,
                                                         "frozen_output": {"frames_uri": "frames", "streams_uri": "streams"}}}
+            metrics = Path(arguments[arguments.index("--metrics-json") + 1])
+            metrics.write_text(json.dumps({"operator_execution": child_report(INGEST_STAGES)}))
             ok = failure != "ingest"
         elif arguments[0].endswith("run_ad_video_gop_dataloader.py"):
             body = {"pipeline_ad_video_gop_dataloader": {"status": "ok", "formal": True,
                     "request_rollup_sha256": "same", "gates": {"gates": {}, "details": {}},
-                    "path_metrics": {"e": {"windows": [] if failure == "no_windows" else WINDOWS}}}}
+                    "path_metrics": {"e": {"windows": [] if failure == "no_windows" else WINDOWS}},
+                    "operator_execution": child_report(ENGINE_STAGES)}}
             ok = failure != "engine"
         else:
             body = {"status": "ok", "requests": {"request_rollup_sha256": "different" if failure == "rollup" else "same"},
-                    "build": {"build_s": 0.5}, "timing": {"windows": WINDOWS}}
+                    "build": {"build_s": 0.5}, "timing": {"windows": WINDOWS},
+                    "operator_execution": child_report(B1C_STAGES)}
             ok = failure != "b1c"
         path.write_text(json.dumps(body))
         return ok
@@ -108,6 +132,9 @@ def test_single_parent_calls_construction_ingest_and_both_routes_and_propagates_
     assert set(parent) == {"pipeline_ad_video"}
     result = parent["pipeline_ad_video"]
     assert result["formal"] is False
+    if failure is None:   # 构建、入湖、采样、媒体表、引擎、B1 全部按 v2 声明绑定（FB / B2 诊断为可选路线）
+        ops = result["workflow"]["operator_execution"]
+        assert ops["consistent"] is True and not ops["unbound"] and not ops["order_violations"], ops
     assert bool(result["failure_reasons"]) == bool(failure)
     if failure is None:
         assert [name for name, _, _ in calls] == ["build", "入湖", "取帧 rt10_engine", "B1 容器候选"]

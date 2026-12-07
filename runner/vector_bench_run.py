@@ -726,6 +726,13 @@ def orchestrate(*, work_dir: Path, task: dict[str, Any], cfg: dict[str, Any], ma
     script = str(Path(__file__).resolve())
     common = {"dataset": str(work_dir / "dataset.lance")}
     seq = 0
+    # 建索引与检索两步取自注册表（worker 子命令名），与任务声明核对；被测 Lance 版本由 --python 标签选择
+    from runner.op_ledger import OperatorLedger, write_operator_receipt
+    ledger = OperatorLedger(task.get("pipeline"), runner="vector_bench", task_id=task.get("task_id"))
+    build_op = ledger.resolve("lance_vector_index_build", "vector_worker")
+    query_op = ledger.resolve("lance_vector_search", "vector_worker")
+    (out_dir / "operator_execution.json").write_text(json.dumps(ledger.report(), ensure_ascii=False, indent=1) + "\n")
+    write_operator_receipt(ledger.report(), "vector")
 
     def run_worker(op: str, build: str, tier_name: str, spec: dict[str, Any]) -> dict[str, Any]:
         nonlocal seq
@@ -801,7 +808,7 @@ def orchestrate(*, work_dir: Path, task: dict[str, Any], cfg: dict[str, Any], ma
             order = steps if rep_id % 2 == 0 else list(reversed(steps))
             for builder, readers in order:
                 tagr = {"config": cid, "index": icfg, "build_repeat_id": rep_id, "build_repeats_planned": repeats}
-                b = run_worker("build", builder, build_tier,
+                b = run_worker(build_op, builder, build_tier,
                                {**common, "index": icfg, "probe_query": str(work_dir / "queries.npy"),
                                 "timeout_s": task.get("build_timeout_s")})
                 emit({**tagr, **b})
@@ -813,7 +820,7 @@ def orchestrate(*, work_dir: Path, task: dict[str, Any], cfg: dict[str, Any], ma
                 uuid = b["result"].get("index_uuid")
                 for pos, reader in enumerate(readers if rep_id % 2 == 0 else list(reversed(readers))):
                     for tier in tiers:
-                        q = run_worker("query", reader, tier,
+                        q = run_worker(query_op, reader, tier,
                                        {**query_base, "concurrency": cfg["tiers"][tier]["physical_cores"]})
                         emit({**tagr, "index_built_by": builder, "index_uuid": uuid, "reader_position": pos, **q})
                 d = run_worker("drop", builder, build_tier, common)

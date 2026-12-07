@@ -170,6 +170,33 @@ class ExecConfig:
         pixel_spec(self.pixel_format)
 
 
+# 各阶段实现：run_ad_video_gop_dataloader 开跑前经 bind_stage_impls 从注册表绑定（registry.OP_IMPLS），
+# 查询构造时用 _stage 取用；直接调用查询函数（单测）时取模块默认实现。
+_STAGE_IMPLS: dict[str, Any] = {}
+
+PATH_STAGES: dict[str, tuple[str, ...]] = {
+    "b1": ("ad_video_frame_lookup_join", "ad_video_pyav_b1_decode"),
+    "b2": ("ad_video_frame_lookup_join", "ad_video_gop_deduplicate", "ad_video_adjacent_gop_coalesce",
+           "ad_video_pyav_b2_decode"),
+    "seq": ("ad_video_frame_lookup_join", "ad_video_pyav_seq_decode"),
+    "e": ("ad_video_frame_lookup_join", "ad_video_media_engine_decode"),
+}
+
+
+def _stage(name: str, default: Any) -> Any:
+    return _STAGE_IMPLS.get(name, default)
+
+
+def bind_stage_impls(ledger: Any, path: str, cfg: "ExecConfig") -> None:
+    """按路线把 F/G/H/I 各算子绑定到注册表实现并登记（G 的去重与相邻合并由同一实现完成）。"""
+    for name in PATH_STAGES[path]:
+        _STAGE_IMPLS[name] = ledger.resolve(name, "ad_stage", route=path)
+    if path == "b2" and _STAGE_IMPLS["ad_video_gop_deduplicate"] is not _STAGE_IMPLS["ad_video_adjacent_gop_coalesce"]:
+        raise ValueError("G 段 GOP 去重与相邻合并由同一实现完成，两个算子须绑定同一实现")
+    tensor = "ad_video_worker_tensor_assemble" if cfg.worker_tensor_size is not None else "ad_video_tensor_assemble"
+    _STAGE_IMPLS[tensor] = ledger.resolve(tensor, "ad_stage", route=path)
+
+
 def _cls_kwargs(cfg: ExecConfig) -> dict[str, Any]:
     """daft.cls 参数。实测 Daft 0.7.2 native：传 max_concurrency（哪怕 =1）就改走子进程池，每次查询多付
     进程启动 + 导入的固定开销；单实例且不要求进程隔离时只能不传它。实际执行进程以 UDF 回报的 pid 为准。"""
@@ -204,7 +231,7 @@ def load_ingest_result(path: str | Path) -> dict[str, Any]:
 
 def freeze_input(frames_uri: str | Path, streams_uri: str | Path,
                  stream_root: str | Path | None = None) -> dict[str, Any]:
-    """从磁盘重算 M2 的全部输入指纹，绝不信任旁路 manifest 或表里缓存的 sha。
+    """从磁盘重算取帧阶段的全部输入指纹，绝不信任旁路 manifest 或表里缓存的 sha。
 
     stream_rollup_sha256 由每个外部 stream.bin（stream_root/stream_key）的文件实算 sha 构成；文件与
     streams 表记录不符时另记在 stream_file_mismatches 里，verify 时直接拒绝。三个指纹都不含机器路径。
@@ -232,13 +259,13 @@ def verify_frozen_input(frames_uri: str | Path, streams_uri: str | Path,
     required = FREEZE_KEYS
     missing = [key for key in required if expected.get(key) is None]
     if missing:
-        raise VideoInputFreezeError(f"入湖 run_result 缺冻结字段 {missing}；请用当前 M1 代码重跑入湖后再运行 M2")
+        raise VideoInputFreezeError(f"入湖 run_result 缺冻结字段 {missing}；请用当前代码重跑入湖后再运行取帧")
     if actual["stream_file_mismatches"]:
         raise VideoInputFreezeError(f"外部 stream.bin 与 streams 表记录不符，拒绝运行：{actual['stream_file_mismatches'][:3]}")
     mismatches = {key: {"expected": expected.get(key), "actual": actual.get(key)}
                   for key in required if str(expected.get(key)) != str(actual.get(key))}
     if mismatches:
-        raise VideoInputFreezeError(f"M2 输入冻结不符，拒绝运行：{mismatches}")
+        raise VideoInputFreezeError(f"取帧输入冻结不符，拒绝运行：{mismatches}")
     return {**actual, "verified": True}
 
 
@@ -784,18 +811,18 @@ def _target_struct():
 
 
 def _b1_query(frames_uri: str | Path, blob_uri: str | Path, requests: list[dict[str, Any]], cfg: ExecConfig):
-    df = _resolved_df(frames_uri, requests)
+    df = _stage("ad_video_frame_lookup_join", _resolved_df)(frames_uri, requests)
     if cfg.runner == "ray" and cfg.partitions > 1:
         df = df.into_partitions(cfg.partitions)
-    return df.select(_make_b1(cfg, blob_uri)(_target_struct()).alias("out"))
+    return df.select(_stage("ad_video_pyav_b1_decode", _make_b1)(cfg, blob_uri)(_target_struct()).alias("out"))
 
 
 def _b2_query(frames_uri: str | Path, blob_uri: str | Path, requests: list[dict[str, Any]], cfg: ExecConfig):
     """B2 的一行 = (batch_id, stream_id)：目标、唯一 GOP、合并区间都在同一行，分区不会拆散 GOP 复用。"""
     import daft.functions as F
     from daft import col
-    joined = _resolved_df(frames_uri, requests)
-    gops, ranges = _gop_plan(joined)
+    joined = _stage("ad_video_frame_lookup_join", _resolved_df)(frames_uri, requests)
+    gops, ranges = _stage("ad_video_gop_deduplicate", _gop_plan)(joined)
     target_groups = joined.with_column("group_stream", F.coalesce(col("resolved_stream_id"), col("target_stream_id"))) \
         .groupby("batch_id", "group_stream").agg(_target_struct().list_agg().alias("targets"))
     range_groups = ranges.groupby("batch_id", col("stream_id").alias("group_stream")).agg(
@@ -806,7 +833,7 @@ def _b2_query(frames_uri: str | Path, blob_uri: str | Path, requests: list[dict[
         .join(gop_groups, on=["batch_id", "group_stream"], how="left")
     if cfg.runner == "ray" and cfg.partitions > 1:
         groups = groups.into_partitions(cfg.partitions)
-    dec = _make_b2(cfg, blob_uri)
+    dec = _stage("ad_video_pyav_b2_decode", _make_b2)(cfg, blob_uri)
     return groups.select("batch_id", "group_stream", "ranges",
                          dec(col("group_stream"), col("targets"), col("ranges"), col("gops")).alias("out"))
 
@@ -858,12 +885,12 @@ def _seq_query(frames_uri: str | Path, blob_uri: str | Path, requests: list[dict
     """SEQ 的一行 = (batch_id, stream_id)，只做 F 的 join，不做 G 的 GOP 规划。"""
     import daft.functions as F
     from daft import col
-    groups = _resolved_df(frames_uri, requests) \
+    groups = _stage("ad_video_frame_lookup_join", _resolved_df)(frames_uri, requests) \
         .with_column("group_stream", F.coalesce(col("resolved_stream_id"), col("target_stream_id"))) \
         .groupby("batch_id", "group_stream").agg(_target_struct().list_agg().alias("targets"))
     if cfg.runner == "ray" and cfg.partitions > 1:
         groups = groups.into_partitions(cfg.partitions)
-    return groups.select("batch_id", "group_stream", _make_seq(cfg, blob_uri)(col("group_stream"), col("targets")).alias("out"))
+    return groups.select("batch_id", "group_stream", _stage("ad_video_pyav_seq_decode", _make_seq)(cfg, blob_uri)(col("group_stream"), col("targets")).alias("out"))
 
 
 # ============================================================================ I：CPU 张量组装
@@ -1087,7 +1114,7 @@ def _run_worker_tensor_window(path: str, df, nested: bool, requests: list[dict[s
         g = g.into_partitions(cfg.partitions)
     keep = [col("tensor_batch_id")] + ([col("group_streams"), col("ranges_l")] if path == "b2" else [])
     t0 = time.perf_counter()
-    tbl = g.select(*keep, _make_tensor_stage(cfg)(col("outs")).alias("t")).to_arrow()
+    tbl = g.select(*keep, _stage("ad_video_worker_tensor_assemble", _make_tensor_stage)(cfg)(col("outs")).alias("t")).to_arrow()
     t1 = time.perf_counter()
     cols = _struct_columns(tbl.column("t").combine_chunks())
     views = _binary_views(cols["tensor"])
@@ -1149,7 +1176,7 @@ def _run_window(path: str, frames_uri: str | Path, blob_uri: str | Path, request
            else query(frames_uri, blob_uri, requests, cfg)).to_arrow()
     t1 = time.perf_counter()
     meta, views, stats = _collect_items(tbl, nested=nested)
-    tensors = assemble_tensors(requests, meta, views, cfg.pixel_format)
+    tensors = _stage("ad_video_tensor_assemble", assemble_tensors)(requests, meta, views, cfg.pixel_format)
     t2 = time.perf_counter()
     if path == "b2":
         stats["groups"] = tbl.num_rows
@@ -1300,7 +1327,7 @@ def check_media_output_format(pixel_format: str, env_value: str | None) -> str |
 def media_engine_preflight(media_uri: str | Path | None, engine_path: str | Path | None,
                            build_record: str | Path | None = None, *, decoder_threads: int = 1,
                            allow_legacy: bool = False, pixel_format: str = DEFAULT_PIXEL_FORMAT) -> dict[str, Any]:
-    """路径 E 的 fail-closed 检查。M1 的通用 blob 表不是 media-reference 表，不能偷换。"""
+    """路径 E 的 fail-closed 检查。入湖产出的通用 blob 表不是 media-reference 表，不能偷换。"""
     import lance
     method = getattr(lance.LanceDataset, "read_frames_batch", None)
     if method is None:
@@ -1461,10 +1488,11 @@ def _e_query(frames_uri: str | Path, blob_uri: str | Path, requests: list[dict[s
     from daft import col
     if media is None:
         raise MediaEnginePreflightError("路径 E 需先通过 media_engine_preflight")
-    groups = _resolved_df(frames_uri, requests).groupby("batch_id").agg(_target_struct().list_agg().alias("targets"))
+    groups = _stage("ad_video_frame_lookup_join", _resolved_df)(frames_uri, requests) \
+        .groupby("batch_id").agg(_target_struct().list_agg().alias("targets"))
     if cfg.runner == "ray" and cfg.partitions > 1:
         groups = groups.into_partitions(cfg.partitions)
-    return groups.select("batch_id", _make_e(cfg, media)(col("targets")).alias("out"))
+    return groups.select("batch_id", _stage("ad_video_media_engine_decode", _make_e)(cfg, media)(col("targets")).alias("out"))
 
 
 # 走张量窗口的路线：查询函数与 UDF 输出是否按组嵌套
@@ -1684,6 +1712,12 @@ def run_ad_video_gop_dataloader(frames_uri: str | Path, streams_uri: str | Path,
     if unknown:
         raise ValueError(f"未知路线 {unknown}（可选 {list(TENSOR_PATHS)}）")
     tensor_paths = list(chosen)
+    # 计时外：各路线 F/G/H/I 的实现从注册表绑定并登记（工作流按任务声明核对）
+    from runner.op_ledger import OperatorLedger
+    ledger = OperatorLedger(None, runner="ad_video_gop_dataloader")
+    _STAGE_IMPLS.clear()
+    for path in tensor_paths:
+        bind_stage_impls(ledger, path, cfg)
     media_ctx: dict[str, Any] | None = None
     media_preflight: dict[str, Any] | None = None
     if "e" in chosen:   # 计时外：构建戳、版本代际、线程档对等全部核过才放行
@@ -1787,7 +1821,8 @@ def run_ad_video_gop_dataloader(frames_uri: str | Path, streams_uri: str | Path,
         b2_ranges = plan_ranges
     result_rows = [r for p in chosen for r in first_rows.get(p, [])]
     _write_lance(requested, out / "ad_video_requests.lance", REQUEST_COLUMNS)
-    _write_lance(result_rows, out / "ad_video_target_results.lance")
+    _STAGE_IMPLS["write_lance"] = ledger.resolve("write_lance", "ad_result_table")
+    _STAGE_IMPLS["write_lance"](result_rows, out / "ad_video_target_results.lance")
     _write_lance(oracle.oracle_rows(), out / "ad_video_oracle.lance")
     _write_lance([{k: r[k] for k in RANGE_COLUMNS} for r in b2_ranges], out / "ad_video_read_ranges.lance", RANGE_COLUMNS)
 
@@ -1833,7 +1868,7 @@ def run_ad_video_gop_dataloader(frames_uri: str | Path, streams_uri: str | Path,
     import lance
     outputs = {name: str(out / f"{name}.lance") for name in ("ad_video_requests", "ad_video_target_results", "ad_video_oracle", "ad_video_read_ranges")}
     media_generation = media_preflight["media_engine_generation"] if media_preflight is not None else None
-    # 引擎代别（current / legacy / unverified）只记录，不影响结果是否有效（用户 2026-11-25 裁定：来源核验不拦截）；
+    # 引擎代别（current / legacy / unverified）只记录，不影响结果是否有效（来源核验不拦截）；
     # 代别只约束 decode_threads>1（check_media_decoder_threads）
     formal = bool(gates["all_ok"] and freeze["verified"])
     psnr_values = [r["psnr_db"] for r in result_rows if r.get("psnr_db") is not None]
@@ -1860,10 +1895,11 @@ def run_ad_video_gop_dataloader(frames_uri: str | Path, streams_uri: str | Path,
                   "path_metrics": path_metrics, "rounds_consistent": rounds_consistent,
                   "psnr_db_min": "inf" if psnr_min == math.inf else psnr_min,   # 诊断；inf = 全部逐字节相同
                   "formal_perf": False,
-                  "perf_note": "本地主机/单次运行只作正确性与诊断；吞吐结论需benchmark主机按 M3 冻结的轮次规则采集",
+                  "perf_note": "本地主机/单次运行只作正确性与诊断；吞吐结论需benchmark主机按常驻 worker 吞吐口径冻结的轮次规则采集",
                   "gates": gates, "lance_outputs": outputs,
                   "lance_output_versions": {name: lance.dataset(uri).version for name, uri in outputs.items()},
-                  "primary_output": "ad_video_target_results"}
+                  "primary_output": "ad_video_target_results",
+                  "operator_execution": ledger.report()}
     return {"shape": run_result["scope"]["shape"], "paths": list(chosen), "requests": len(requested),
             "unique_gops": len(oracle.expected_gops()), "read_ranges": len(oracle.expected_ranges()),
             "path_metrics": path_metrics, "run_result": run_result}

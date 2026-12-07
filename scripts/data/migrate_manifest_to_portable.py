@@ -4,7 +4,7 @@
 背景:manifest 存机器绝对路径 → 跨机不可用(例如 image 尺寸读成 0)。本工具**默认 --dry-run
 只报告不写**;给 --out-dir 才产出新的 portable JSONL,人工核对后**再手动替换**原 manifest。
 
-规则(设计裁定 2026-08-05 裁定):
+规则:
 - 仅处理 file_manifest 类 JSONL(默认 fixtures/media/*.jsonl;行内须有目标字段);
 - `$VOLC_DE_BENCH_ROOT` 下的绝对 file_path → 相对;
 - 绝对但不在数据根内 / URL・对象存储 URI / 空字段 → **保留并计 skipped**;

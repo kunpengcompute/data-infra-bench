@@ -1,11 +1,11 @@
 """并行度策略:离线画像标定 → 运行前静态推导(非模态常数表、非运行时闭环)。
 
-设计口径(设计裁定 2026-07-22 review 通过,三层边界):
+设计口径(三层边界):
 - **语义不变式(invariants,不可违反)**:轴必须适用、value>=1、actor 总数 ≤ cpu_budget。
   override 违反 → 报错,绝不静默 clamp。
 - **性能建议(recommendations,可被显式 sweep override 超过)**:barrier 推荐 N=1、USL N* 上限。
   推导命中 → source=derived;sweep 超过 → source=override + exceeds_structural_recommendation=True + warning。
-- **标定证据+作用域(scope)**:每条推导规则的常数来自 P-1 画像,带 engine/arch/cpu_budget_range;
+- **标定证据+作用域(scope)**:每条推导规则的常数来自 并行度画像,带 engine/arch/cpu_budget_range;
   跨 scope → 保守回退 + warning(防 peak_n_cap 变隐藏死常数)。
 
 主轴由 **pipeline 结构 + 算子 resource_shape** 决定;模态只贡献标定常数(单位/每分区工作量)。
@@ -31,7 +31,7 @@ class Axis(str, Enum):
 
 
 class WorkloadKind(str, Enum):
-    """结构化负载类型:规则按 kind 匹配,避免把一条曲线的常数套给不同结构(设计裁定 2026-07-25)。"""
+    """结构化负载类型:规则按 kind 匹配,避免把一条曲线的常数套给不同结构。"""
     KEYFRAME_FRAMES = "keyframe_frames"      # 视频 keyframe 抽帧(PyAV 解码)
     PHYSICAL_SEGMENTS = "physical_segments"  # ffmpeg 物理切片(audio 段 / scene-split 场景)
     VECTOR_EMIT = "vector_emit"              # 纯向量/模型发射(如 vectorize),无域专属重算子
@@ -228,7 +228,7 @@ def _is_concurrable_mapper(op: OperatorSpec) -> bool:
 
 
 # 域专属重算子:标记非"通用可扩展"结构(PDF 解析/OCR、媒体解码、AD 传感对齐等)。
-# 其扩展行为与 vectorize 标定不同 → 不归 vector_emit,不套用 vectorize 的 into 常数(设计裁定 2026-07-25)。
+# 其扩展行为与 vectorize 标定不同 → 不归 vector_emit,不套用 vectorize 的 into 常数。
 _DOMAIN_HEAVY_MARKERS = ("pdf_", "ocr", "table_extract", "video_", "audio_", "ffmpeg",
                          "sensor", "nusc", "extract_frames", "decode", "keyframe", "ad_index")
 

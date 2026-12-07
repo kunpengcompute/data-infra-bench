@@ -1,4 +1,4 @@
-"""pipeline_pdf_full_min 深度产物合同（设计 8082981 定稿，取代第一版单 embedding 表）。
+"""pipeline_pdf_full_min 深度产物合同（定稿，取代第一版单 embedding 表）。
 
 合同：configs/golden_acceptance.json（T0+T1）。本文件守 **golden 配置** 不漂移：
 5 表结构 + 父链 + 枚举 + 向量维度一致。runner/checker 行为在 tests/test_two_layer_pdf.py。

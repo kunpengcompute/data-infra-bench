@@ -209,13 +209,13 @@ def _b1c_query(frames_uri, requests, cfg, media_uri: str, official_path: str, fp
     import daft.functions as F
     from daft import col
 
-    from runner.ad_video_gop_dataloader import _resolved_df, _target_struct
-    groups = _resolved_df(frames_uri, requests).with_column(
+    from runner.ad_video_gop_dataloader import _resolved_df, _stage, _target_struct
+    groups = _stage("ad_video_frame_lookup_join", _resolved_df)(frames_uri, requests).with_column(
         "group_stream", F.coalesce(col("resolved_stream_id"), col("target_stream_id"))) \
         .groupby("batch_id", "group_stream").agg(_target_struct().list_agg().alias("targets"))
     if cfg.runner == "ray" and cfg.partitions > 1:
         groups = groups.into_partitions(cfg.partitions)
-    dec = _make_b1c(cfg, media_uri, official_path, fps)
+    dec = _stage("ad_video_b1_container_decode", _make_b1c)(cfg, media_uri, official_path, fps)
     return groups.select("batch_id", "group_stream", dec(col("group_stream"), col("targets")).alias("out"))
 
 
@@ -300,12 +300,12 @@ def failure_reasons(*, oracle_violations: list[str], oracle_problems: list[str],
 
 def run_b1c_candidate(frames_uri: str | Path, streams_uri: str | Path, out_dir: str | Path, *,
                       ingest_result: Mapping[str, Any], requests: list[dict[str, Any]], official_path: str | Path,
-                      exec_config, fps: int, rounds: int = 1, stream_root: str | Path | None = None,
+                      exec_config, fps: int, rounds: int = 1, warmup: int = 0, stream_root: str | Path | None = None,
                       compare_results: Mapping[str, str | Path] | None = None, ffmpeg: str = "ffmpeg") -> dict[str, Any]:
     """B1 候选：容器准备（单独计时）→ 取帧窗口（计时，与其他路线同一窗口规则与张量合同）→ 停表后 oracle / 对拍。"""
     from runner.ad_video_common import default_stream_root, parse_tensor_size
     from runner.ad_video_gop_dataloader import (FAIL_CODES, _normalise_ingest_result, _result_rows,
-                                                _run_worker_tensor_window, _windows, _write_lance, normalise_requests,
+                                                _run_worker_tensor_window, _windows, normalise_requests,
                                                 request_rollup, verify_frozen_input)
     from runner.ad_video_oracle import IndependentOracle
     from dataclasses import replace
@@ -322,7 +322,15 @@ def run_b1c_candidate(frames_uri: str | Path, streams_uri: str | Path, out_dir: 
     freeze = verify_frozen_input(frames_uri, streams_uri, expected, root)
     reqs = normalise_requests(requests)
     want_streams = sorted({r["target_stream_id"] for r in reqs})
-    build = build_b1c_media(streams_uri, root, out, want_streams, fps, ffmpeg=ffmpeg)
+    # 各阶段实现从注册表绑定并登记（工作流按任务声明的 b1c 路线核对）
+    from runner.ad_video_gop_dataloader import _STAGE_IMPLS
+    from runner.op_ledger import OperatorLedger
+    ledger = OperatorLedger(None, runner="ad_video_b1_container")
+    _STAGE_IMPLS.clear()
+    build_fn = ledger.resolve("ad_video_b1_container_build", "ad_stage")
+    for name in ("ad_video_frame_lookup_join", "ad_video_b1_container_decode", "ad_video_worker_tensor_assemble"):
+        _STAGE_IMPLS[name] = ledger.resolve(name, "ad_stage")
+    build = build_fn(streams_uri, root, out, want_streams, fps, ffmpeg=ffmpeg)
     mapping = time_mapping(frames_uri, want_streams, fps)
     if not build["cfr_contract_ok"]:
         report = {"status": "failed", "formal": False, "candidate": CANDIDATE_PATH, "build": build,
@@ -330,6 +338,13 @@ def run_b1c_candidate(frames_uri: str | Path, streams_uri: str | Path, out_dir: 
         (out / "b1c_result.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
         return report
     from runner.ad_video_common import MachineLoad
+    if rounds < 1 or warmup < 0:
+        raise ValueError("rounds ≥ 1, warmup ≥ 0")
+    # 预热轮：与计时轮同一查询与窗口，不计时、结果不保留（与引擎路线 dataloader 的 warmup 同义）
+    for _ in range(warmup):
+        for wreqs in _windows(reqs, cfg.batches_per_query):
+            _run_worker_tensor_window(CANDIDATE_PATH, _b1c_query(frames_uri, wreqs, cfg, build["media_uri"],
+                                                                 str(official_path), fps), True, wreqs, cfg)
     timing, first_rows = [], None
     rounds_rows: list[list[dict]] = []
     per_round: list[dict[str, Any]] = []
@@ -371,7 +386,8 @@ def run_b1c_candidate(frames_uri: str | Path, streams_uri: str | Path, out_dir: 
         if r["status"] != "ok":
             codes[str(r["failure_code"])] += 1
     unknown = sorted(c for c in codes if c not in set(FAIL_CODES) | {FAIL_WRONG_FRAME})
-    _write_lance([{k: v for k, v in r.items() if k != "psnr_db"} for r in first_rows], out / "ad_video_target_results.lance")
+    write_results = ledger.resolve("write_lance", "ad_result_table")
+    write_results([{k: v for k, v in r.items() if k != "psnr_db"} for r in first_rows], out / "ad_video_target_results.lance")
     from runner.ad_video_common import resize_identity, video_processing_metrics
     vp = video_processing_metrics(timing) or {}
     rounds_check = round_consistency(rounds_rows)
@@ -392,7 +408,7 @@ def run_b1c_candidate(frames_uri: str | Path, streams_uri: str | Path, out_dir: 
                     "unknown_failure_codes": unknown, "oracle_match": cmp["n_ok"],
                     "oracle_violations": cmp["violations"][:20], "oracle_problems": oracle.problems[:20],
                     "rounds_consistent": rounds_check["consistent"]},
-        "rounds": rounds_check,
+        "rounds": rounds_check, "warmup_rounds": warmup,
         "compare_routes": compare,
         "build": build, "time_mapping": mapping, "tensor": {**tensor, "resize_identity": resize_identity()},
         "exec_config": {**cfg.__dict__}, "freeze": {k: v for k, v in freeze.items() if k.endswith("sha256")},
@@ -401,6 +417,7 @@ def run_b1c_candidate(frames_uri: str | Path, streams_uri: str | Path, out_dir: 
                    "boundary": "与其他路线 worker 模式相同（TIMING_BOUNDARY_WORKER）：一个窗口 = Daft 查询物化（F 解析 + B1 解码 + "
                                "worker 内公共缩放与组装，daft_query_incl_worker_postprocess_s）+ driver 取 Arrow 视图"
                                "（driver_arrow_view_s）；容器准备（封装 + CFR 校验 + 写表）单独计时，不计入窗口"},
-        "official_sha256": official_sha256_for(cfg.pixel_format), "pixel_format": cfg.pixel_format, "fps": fps}
+        "official_sha256": official_sha256_for(cfg.pixel_format), "pixel_format": cfg.pixel_format, "fps": fps,
+        "operator_execution": ledger.report()}
     (out / "b1c_result.json").write_text(json.dumps(report, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
     return report

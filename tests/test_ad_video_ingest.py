@@ -81,14 +81,15 @@ def _write_nusc(root: Path, drop_sd: str | None = None) -> None:
         (meta / f"{name}.json").write_text(json.dumps(rows), encoding="utf-8")
 
 
-def _tiers_cfg(path: Path, x265_params: str = GOP_PARAMS, rollup: str | None = None) -> Path:
+def _tiers_cfg(path: Path, x265_params: str = GOP_PARAMS, rollup: str | None = None, first_build: bool = False) -> Path:
     names = ["scene-0001"]
     path.write_text(json.dumps({
         "scene_source": "unused.json", "cameras": CAMS,
         "encoder": {"codec": "libx265", "preset": "ultrafast", "framerate": 12, "pix_fmt": "yuv420p",
                     "x265_params": x265_params, "gop_size": 5, "bitstream": "annex-b"},
         "tiers": {"t1": {"scene_names": names, "names_sha256": hashlib.sha256("\n".join(names).encode()).hexdigest(),
-                         "bag_rollup_sha256": rollup}}}), encoding="utf-8")
+                         "bag_rollup_sha256": rollup,
+                         **({"freeze_on_first_build": True} if first_build else {})}}}), encoding="utf-8")
     return path
 
 
@@ -220,6 +221,33 @@ def test_golden_catches_tampered_stream_file(formal_run):
         victim.write_bytes(saved)
 
 
+def test_unfrozen_tier_marked_first_build_establishes_the_freeze(synth):
+    """尚无冻结值、配置允许首次确立：本次 bag rollup 即冻结值，formal 照常判定，并标 first_build。"""
+    from runner import ad_video_chain
+    cfg = _tiers_cfg(synth["base"] / "tiers_first.json", first_build=True)
+    rr = _ingest(synth, "out_first", cfg=cfg)["run_result"]
+    assert rr["formal"] is True and rr["scope"]["freeze_state"] == "first_build"
+    assert rr["bag_verify"]["frozen_rollup_sha256"] is None and rr["fingerprints"]["bag_rollup_sha256"]
+    plain = _ingest(synth, "out_plain", cfg=_tiers_cfg(synth["base"] / "tiers_plain.json"))["run_result"]
+    assert plain["formal"] is False and plain["scope"]["freeze_state"] == "unfrozen"
+    # 复用核对：只认配置允许且结果自己标 first_build 的；写回冻结值后按值核对
+    import json as _json
+    tiers = synth["base"] / "tiers_check.json"
+    for slot, ingest, want in ((
+            {"bag_rollup_sha256": None, "freeze_on_first_build": True}, rr, True),
+            ({"bag_rollup_sha256": None, "freeze_on_first_build": True}, plain, False),
+            ({"bag_rollup_sha256": None}, rr, False),
+            ({"bag_rollup_sha256": rr["fingerprints"]["bag_rollup_sha256"]}, rr, True),
+            ({"bag_rollup_sha256": "0" * 64}, rr, False)):
+        tiers.write_text(_json.dumps({"tiers": {"t1": slot}}), encoding="utf-8")
+        old_cfg = ad_video_chain.DEFAULT_TIERS_CONFIG
+        ad_video_chain.DEFAULT_TIERS_CONFIG = tiers
+        try:
+            assert ad_video_chain.bag_freeze_matches(rr if ingest is rr else plain) is want, slot
+        finally:
+            ad_video_chain.DEFAULT_TIERS_CONFIG = old_cfg
+
+
 def test_frozen_rollup_mismatch_refuses_to_run(synth):
     cfg = _tiers_cfg(synth["base"] / "tiers_wrong.json", rollup="0" * 64)
     with pytest.raises(ValueError, match="输入被换"):
@@ -292,7 +320,7 @@ def test_open_gop_stream_is_rejected(tmp_path):
 
 # ---------------------------------------------------------------- GOP dataloader（F–I）
 def _m2_ingest_result(formal_run):
-    """M1 真实冻结输出，加上 M2 需要的表内容指纹。"""
+    """入湖真实冻结输出，加上取帧阶段需要的表内容指纹。"""
     from runner.ad_video_gop_dataloader import freeze_input
     rr = dict(formal_run["run_result"])
     fo = dict(rr["frozen_output"])
@@ -308,7 +336,7 @@ def _m2_contract():
 
 
 def test_dataloader_rejects_pre_table_rollup_ingest_result(formal_run):
-    """旧 M1 result 只有 Lance version 时不能伪装成冻结输入。"""
+    """旧入湖 result 只有 Lance version 时不能伪装成冻结输入。"""
     from runner.ad_video_gop_dataloader import VideoInputFreezeError, verify_frozen_input
     frozen = formal_run["run_result"]["frozen_output"]
     old = {key: frozen[key] for key in ("frames_version", "streams_version", "stream_rollup_sha256")}

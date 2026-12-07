@@ -1,5 +1,5 @@
 {
-  "_ruling": "设计裁定 2026-07-03 裁定③ golden 验收第一版：通用 gate，业务标准在此 config（非硬编码在 checker）。CLI 合并 defaults + 每条 pipeline contract。",
+  "_ruling": "golden 验收第一版：通用 gate，业务标准在此 config（非硬编码在 checker）。CLI 合并 defaults + 每条 pipeline contract。",
   "defaults": {
     "allow_empty": false,
     "required_fingerprints": ["input_fingerprint"]
@@ -45,7 +45,7 @@
         "required_failure_columns": ["segment_id", "failure_code", "sampling_fingerprint"],
         "allowed_failure_codes": ["file_missing", "no_video_stream", "missing_pts", "seek_failed", "empty_decode", "jpeg_encode_failed", "decode_error"]
       },
-      "_ruling": "设计裁定 2026-07-08：scene split 的 primary golden 产物是 video_segments（场景/时间片段，非 frames）；segment 字段至少 parent_id/segment_index/start_ms/end_ms/duration_ms/segment_path/spec_fingerprint；固定时间切片 count exact。P-3 C1（2026-07-29）：representative frames 现为真实产物——derived_frame 验三表(segments/frames/frame_failures)按 segment_id 集合守恒、一段一帧、payload 非空、字段型、失败码合法、frames.parent_id→segments.segment_id 不断链。segments 主表行数不变由 runner 回归测试保证（golden 只见最终三表，无法判抽帧前 segments 是否被改）。"
+      "_ruling": "scene split 的 primary golden 产物是 video_segments（场景/时间片段，非 frames）；segment 字段至少 parent_id/segment_index/start_ms/end_ms/duration_ms/segment_path/spec_fingerprint；固定时间切片 count exact。representative frames 现为真实产物——derived_frame 验三表(segments/frames/frame_failures)按 segment_id 集合守恒、一段一帧、payload 非空、字段型、失败码合法、frames.parent_id→segments.segment_id 不断链。segments 主表行数不变由 runner 回归测试保证（golden 只见最终三表，无法判抽帧前 segments 是否被改）。"
     },
     "video_vectorize_cpu": {
       "parent_link_checks": ["video_frames.parent_id->media_objects"]
@@ -54,13 +54,13 @@
       "required_columns": ["file_path"],
       "lance_outputs": ["fixtures/image_laion_clean_out.lance"],
       "expected_filter_effect": "none",
-      "_note": "设计裁定 2026-07-22 第一版真实产物合同：公开列仅 file_path（当前 3 个 image filter 不产尺寸/模糊度等派生列，不虚构）。expected_filter_effect=none：fixture 是否含剔除样本须回读确认，确认有保留+剔除后方可升为 has_kept_and_dropped。"
+      "_note": "第一版真实产物合同：公开列仅 file_path（当前 3 个 image filter 不产尺寸/模糊度等派生列，不虚构）。expected_filter_effect=none：fixture 是否含剔除样本须回读确认，确认有保留+剔除后方可升为 has_kept_and_dropped。"
     },
     "image_coco_audit": {
       "required_columns": ["file_path"],
       "lance_outputs": ["fixtures/image_coco_audit_out.lance"],
       "expected_filter_effect": "none",
-      "_note": "设计裁定 2026-07-22 第一版真实产物合同：sink 显式 field=file_path，必需列 file_path。含 shape/aspect/face_count filter + image_deduplicator barrier，是否实际剔除须回读确认后再定 expected_filter_effect。"
+      "_note": "第一版真实产物合同：sink 显式 field=file_path，必需列 file_path。含 shape/aspect/face_count filter + image_deduplicator barrier，是否实际剔除须回读确认后再定 expected_filter_effect。"
     },
     "pipeline_pdf_full_min": {
       "documents_output": "media_objects",
@@ -110,7 +110,7 @@
           "enums": { "index_status": ["indexed", "unmatched", "missing_file"] }
         }
       },
-      "_note": "设计裁定 2026-07-22 第一版真实产物合同：稳定字符串列 ad_index_json，内含样本索引 JSON。必需键须所有行都有(对齐未命中也补 None)，index_status 仅允许 indexed/unmatched/missing_file。"
+      "_note": "第一版真实产物合同：稳定字符串列 ad_index_json，内含样本索引 JSON。必需键须所有行都有(对齐未命中也补 None)，index_status 仅允许 indexed/unmatched/missing_file。"
     },
     "pipeline_ad_nuscenes_deep": {
       "objects_output": "media_objects",
@@ -153,7 +153,7 @@
           "enums": { "index_status": ["indexed", "unmatched", "missing_file"] }
         }
       },
-      "_note": "AD 深度合同(C3，设计 8082981 ratify configs/golden_acceptance.json)：被输入引用的 nuScenes 实体七表 + 父链 + 失败路由；并列 ad_index_json 八键三态兼容回归锚。Core 外扩展链，不改 11 core 计数（deep_extension 分层）。"
+      "_note": "AD 深度合同(configs/golden_acceptance.json)：被输入引用的 nuScenes 实体七表 + 父链 + 失败路由；并列 ad_index_json 八键三态兼容回归锚。Core 外扩展链，不改 11 core 计数（deep_extension 分层）。"
     },
     "pipeline_ad_hardcase_nuscenes": {
       "hardcase_output": true,

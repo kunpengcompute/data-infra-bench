@@ -1,6 +1,6 @@
 """离线向量索引扩展链(B5)单测:参数派生纯逻辑 + 小型确定性向量集 build/reopen/Top-K/readback。
 
-设计裁定 2026-07-29:先用小型确定性向量集验证 Top-K,再接 PDF embedding[384] 真产物。
+先用小型确定性向量集验证 Top-K,再接 PDF embedding[384] 真产物。
 真 build 需 lance(有则跑,否则 skip);参数派生纯函数本机必跑。
 """
 from __future__ import annotations

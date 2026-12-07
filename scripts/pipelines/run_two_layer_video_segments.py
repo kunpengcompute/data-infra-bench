@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """跑一条两层 video pipeline（object → segment fanout → 可选 frame），产出 **video_segments** Lance。
 
-设计裁定 2026-07-08 口径：scene split 的 primary golden 产物是 video_segments（场景/时间片段），
+口径：scene split 的 primary golden 产物是 video_segments（场景/时间片段），
 不是 video_frames。物理切片（scene → duration split，真 .mp4 片 + ffprobe 富元数据）。
 
 用法::
@@ -145,7 +145,10 @@ def main() -> int:
         object_partitions=object_partitions,
         frames_out=args.frames_out, failures_out=args.failures_out,
         frame_partitions=frame_partitions, object_order=args.object_order,
+        task_id=task.get("task_id"),
     )
+    from runner.op_ledger import write_operator_receipt
+    write_operator_receipt(metrics["operator_execution"], "video")
     # P2 shadow:对象级 fanout 策略推荐 vs 实际(观测,不改执行)。永不抛。
     import platform
     from runner.parallelism_shadow import parallelism_shadow

@@ -8,7 +8,7 @@
         spec_fingerprint/modality/source_file_path/segment_path/segment_bytes/segment_sha256）
       → derived stage（segment 级 aesthetics/caption/embedding，本轮空）
 
-设计裁定 2026-07-08 口径：scene split 的 **primary golden 产物是 video_segments（场景/时间片段），
+口径：scene split 的 **primary golden 产物是 video_segments（场景/时间片段），
 不是 video_frames**。frames 只是后续采样，可选、不作 primary。区别于 two_layer_pipeline.py
 （那是 video_frames keyframe 产物，供 video_clip_etl_canonical / video_vectorize_cpu）。
 
@@ -69,7 +69,7 @@ VIDEO_SEGMENT_FIELDS = (
 )
 
 
-# video_frames 派生行字段(segment → 代表帧,喂下游 aesthetics/VLM)。P-3 C1(设计裁定 2026-07-28)。
+# video_frames 派生行字段(segment → 代表帧,喂下游 aesthetics/VLM)。
 VIDEO_FRAME_FIELDS = (
     "frame_id",             # 确定性主键 = sha256(segment_id|frame_index)
     "parent_id",            # FK → video_segments.segment_id(帧的父段)
@@ -88,11 +88,11 @@ VIDEO_FRAME_FIELDS = (
 )
 
 
-# 采样规则口径(设计裁定 2026-07-28:frame_id 须含采样指纹,换策略不复用旧主键)。
+# 采样规则口径(frame_id 须含采样指纹,换策略不复用旧主键)。
 # 指纹至少覆盖:策略版本 + 等距取早规则 + RGB 格式 + JPEG 参数。改任一项 → 指纹变 → frame_id 变。
 _SAMPLING_STRATEGY = "midpoint_seek_nearest"
 # task 的 frame_sampling_method 接受这些值(都映射到中点 seek 实现);别的一律 loud-fail,
-# 防 task 声明(如 all_keyframes)与真实产物(中点一帧)脱节(设计裁定 2026-07-29)。
+# 防 task 声明(如 all_keyframes)与真实产物(中点一帧)脱节。
 _ACCEPTED_FRAME_SAMPLING = frozenset({"midpoint", "midpoint_seek_nearest"})
 _SAMPLING_VERSION = "v1"
 _TIE_RULE = "nearest_then_earlier_then_pts"   # 距离最近→较早→较小 pts(三级确定性)
@@ -102,7 +102,7 @@ _JPEG_QUALITY = 95                             # 固定,可复现(跨架构只�
 
 def validate_frame_sampling_method(method: Any) -> None:
     """task 声明的 frame_sampling_method 必须与实现(中点 seek)一致,否则 loud-fail
-    (防 task 语义与真实产物脱节,设计裁定 2026-07-29)。"""
+    (防 task 语义与真实产物脱节)。"""
     if method not in _ACCEPTED_FRAME_SAMPLING:
         raise ValueError(
             f"video_extract_frames_mapper.frame_sampling_method={method!r} 与实现不符;"
@@ -120,7 +120,7 @@ def sampling_fingerprint() -> str:
 
 def frame_id_of(segment_id: str, frame_index: int, sampling_fp: str) -> str:
     """确定性 frame_id:sha256(segment_id|frame_index|sampling_fp)。含采样指纹 →
-    换采样策略(指纹变)不会复用旧主键(设计裁定 2026-07-28)。"""
+    换采样策略(指纹变)不会复用旧主键。"""
     return hashlib.sha256(f"{segment_id}|{int(frame_index)}|{sampling_fp}".encode("utf-8")).hexdigest()
 
 
@@ -131,7 +131,7 @@ def select_representative_frame(candidates: list[Mapping[str, Any]], target_ms: 
     纯函数、确定性、与解码器无关(便于 read_video_frames 全解码做真值 oracle):
     - 单帧片段 → 返回该帧;中点恰落某帧 → 距离 0 命中;落两帧间 → 最近;
     - 等距 → frame_time_ms 较小(较早);时间也相等(重复时间戳)→ source_pts 较小 → 稳定。
-    非有限 frame_time_ms(NaN/inf)loud-fail,不静默产不稳定结果(设计裁定 2026-07-28)。
+    非有限 frame_time_ms(NaN/inf)loud-fail,不静默产不稳定结果。
     """
     if not candidates:
         raise ValueError("select_representative_frame: 无候选帧(段解码为空?)")
@@ -384,8 +384,12 @@ def daft_video_fanout(
     *,
     fanout_partitions: int | None = None,
     use_ray: bool = False,
+    split_scene_fn: Callable[[str, float], str] | None = None,
+    split_duration_fn: Callable[[str, float], str] | None = None,
 ) -> tuple[list[dict[str, Any]], float, dict[str, Any]]:
     """Daft 侧 video fan-out：按对象并行物理切片 → 写 video_segments Lance。
+
+    split_*_fn 由 bind_video_pipeline 从注册表绑定（随 UDF 闭包按引用序列化）；不给时用默认实现。
 
     返回 (seg_rows, fanout_stage_s, parallel_info)。**并行只在 RayRunner 下生效**
     （into_partitions 在 NativeRunner 是 no-op），与 audio 同约定：use_ray 由调用方
@@ -407,13 +411,14 @@ def daft_video_fanout(
 
         @daft.func(return_dtype=DataType.string())
         def _seg_udf(obj_json: str) -> str:
-            rows = physical_segment_object(json.loads(obj_json), json.loads(spec_json))
+            rows = physical_segment_object(json.loads(obj_json), json.loads(spec_json),
+                                           split_scene_fn=split_scene_fn, split_duration_fn=split_duration_fn)
             return json.dumps(rows)
 
         df = daft.from_pydict({"_obj": payloads})
         if use_ray:  # NativeRunner 上 into_partitions 是 no-op → 只在 Ray 下分区
             # scene/duration 物理切片=physical_segments → media_fanout_video_segments_v1(16 对象/分区)。
-            # 不再命中 keyframe 规则(设计裁定 2026-07-25)。apply 开用策略常数,否则回落启发式;显式 fanout_partitions 恒优先。
+            # 不再命中 keyframe 规则。apply 开用策略常数,否则回落启发式;显式 fanout_partitions 恒优先。
             from runner.parallelism_apply import resolve_fanout_default
             from runner.ray_profile import profile_partitions
             nparts_req = (fanout_partitions
@@ -553,14 +558,16 @@ def run_video_frame_stage(
     *,
     use_ray: bool = False,
     frame_partitions: int | None = None,
+    frame_fn: Callable[[str, float], dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """segment → 代表帧派生:对每段 seek 中点抽一帧 → video_frames Lance + video_frame_failures Lance。
 
-    **成功帧数 + 失败数 == 输入段数**(守恒,设计裁定 2026-07-28,破则 loud-fail)。
+    **成功帧数 + 失败数 == 输入段数**(守恒,破则 loud-fail)。
     use_ray：行式 `@daft.func` 按段分区并行(不新增已弃用 @daft.udf);否则串行 python 基线。
     """
     sampling_fp = sampling_fingerprint()
     keys = ("segment_id", "parent_id", "segment_path", "duration_ms", "spec_fingerprint")
+    decode = frame_fn or decode_representative_frame
 
     if use_ray:
         import daft
@@ -577,14 +584,14 @@ def run_video_frame_stage(
         @daft.func(return_dtype=DataType.string())
         def _frame_udf(pj: str) -> str:
             seg = json.loads(pj)
-            res = decode_representative_frame(str(seg["segment_path"]), float(seg["duration_ms"]) / 2.0)
+            res = decode(str(seg["segment_path"]), float(seg["duration_ms"]) / 2.0)
             return frame_row_to_transport(assemble_frame_or_failure(seg, res, sampling_fingerprint()))
 
         out = df.select(_frame_udf(df["payload"]).alias("r")).to_pydict()["r"]
         assembled: list[dict[str, Any]] = [frame_row_from_transport(s) for s in out]
     else:
         assembled = [assemble_frame_or_failure(
-            r, decode_representative_frame(str(r["segment_path"]), float(r["duration_ms"]) / 2.0), sampling_fp)
+            r, decode(str(r["segment_path"]), float(r["duration_ms"]) / 2.0), sampling_fp)
             for r in seg_rows]
 
     frames = [r for r in assembled if r.get("ok")]
@@ -666,7 +673,7 @@ def _video_decode_cost(path: str) -> float:
     try:
         out = subprocess.run([find_ffprobe(), "-v", "error", "-select_streams", "v:0", "-show_entries",
                               "stream=width,height,nb_frames,avg_frame_rate:format=duration", "-of", "json", path],
-                             capture_output=True, text=True, timeout=60)
+                             capture_output=True, text=True, errors="replace", timeout=60)
         info = json.loads(out.stdout or "{}")
         st = (info.get("streams") or [{}])[0]
         w, h = int(st.get("width") or 0), int(st.get("height") or 0)
@@ -721,7 +728,7 @@ def run_video_object_stage(
             r["_input_order"] = i
         order = sorted(range(len(obj_rows)), key=lambda i: (-costs[i], i))
         obj_df = daft.from_pylist([obj_rows[i] for i in order])
-    # 对象层分区并行(设计裁定 2026-07-25 立项):对象算子跨 Ray worker 并行,消 object_stage 串行地板。
+    # 对象层分区并行:对象算子跨 Ray worker 并行,消 object_stage 串行地板。
     # 显式 object_partitions 恒优先;否则 apply 授权用标定 N=min(对象数,cpu),apply 关 → 串行基线。
     # Ray 下生效,native no-op;仅分区,不碰 ffprobe/ffmpeg spawn 与转码逻辑(后续单独步)。
     object_partitions = resolve_object_partitions(object_partitions, rows_in, arch=platform.machine())
@@ -778,8 +785,8 @@ def run_video_object_stage(
     return survivors, object_stage_s, rows_in, stages, obj_parallel
 
 
-# ─────────────────── P-3 C1:segment → 代表帧(PyAV seek 中点)→ video_frames ───────────────────
-# 失败码(设计裁定 2026-07-28):成功帧数 + 失败数 == 输入段数(video_frame_failures 独立记)。
+# ─────────────────── segment → 代表帧(PyAV seek 中点)→ video_frames ───────────────────
+# 失败码:成功帧数 + 失败数 == 输入段数(video_frame_failures 独立记)。
 FRAME_FAIL_FILE_MISSING = "file_missing"
 FRAME_FAIL_NO_VIDEO_STREAM = "no_video_stream"
 FRAME_FAIL_MISSING_PTS = "missing_pts"
@@ -899,6 +906,54 @@ def frame_row_from_transport(s: str) -> dict[str, Any]:
     return row
 
 
+@dataclass(frozen=True)
+class _KeywordCall:
+    """注册表里的切分算子参数是关键字（threshold= / segment_time=），切分层按位置调用；可序列化。"""
+
+    fn: Callable[..., str]
+    keyword: str
+
+    def __call__(self, src: str, value: float) -> str:
+        return self.fn(src, **{self.keyword: value})
+
+
+_FANOUT_KEYWORD = {"video_split_by_scene_mapper": "threshold", "video_split_by_duration_mapper": "segment_time"}
+
+
+def bind_video_pipeline(pipeline: list[dict[str, Any]], stages: VideoSegmentStages, *,
+                        task_id: str | None = None, seg_spec_override: Mapping[str, Any] | None = None):
+    """声明 → 注册表实现。返回 (ledger, split_scene_fn, split_duration_fn, frame_fn)。
+
+    绑定顺序 = 执行顺序：对象层（逐行，与 worker 同参数解析）→ 切分层 → 代表帧层。对象层算子声明在切分之后
+    （例如时长过滤写在场景切分后面）会记为顺序不一致：执行器实际在切分前、对象层里跑它。
+    显式 --seg-spec 与声明参数不同时，切分步骤记为被覆盖，记录不一致。
+    """
+    from registry import OPERATOR_CATALOG, resolve_filter_fn, resolve_mapper_fn
+    from runner.op_ledger import OperatorLedger
+
+    declared = [dict(s) for s in pipeline]
+    if seg_spec_override is not None and dict(seg_spec_override) != segment_spec_from_pipeline(stages.fanout_steps):
+        for step in declared:
+            if step_dj_ops(step) in VIDEO_SEG_FANOUT_OPS:
+                step["implicit"] = True  # 命令行覆盖了声明的切分参数
+    ledger = OperatorLedger(declared, runner="two_layer_video_segments", task_id=task_id)
+    for i, step in enumerate(declared):
+        dj = step_dj_ops(step)
+        if dj == "write_lance" or _seg_op_layer(dj) != "object":
+            continue
+        params = step.get("params") or {}
+        resolver = resolve_filter_fn if OPERATOR_CATALOG[dj].category == "filter" else resolve_mapper_fn
+        ledger.bind_row(i, dj, resolver(dj, params, use_official_media_ops=False))
+    fns: dict[str, Callable[[str, float], str]] = {}
+    for step in stages.fanout_steps:
+        dj = step_dj_ops(step)
+        fns[dj] = _KeywordCall(ledger.resolve(dj, "video_fanout"), _FANOUT_KEYWORD[dj])
+    frame_fn = None
+    if any(step_dj_ops(s) == "video_extract_frames_mapper" for s in stages.frame_steps):
+        frame_fn = ledger.resolve("video_extract_frames_mapper", "video_frame")
+    return (ledger, fns.get("video_split_by_scene_mapper"), fns.get("video_split_by_duration_mapper"), frame_fn)
+
+
 def run_two_layer_video_segments(
     objects_uri: str,
     pipeline: list[dict[str, Any]],
@@ -913,6 +968,7 @@ def run_two_layer_video_segments(
     failures_out: str | None = None,
     frame_partitions: int | None = None,
     object_order: str = "input",
+    task_id: str | None = None,
 ) -> dict[str, Any]:
     """video_segments 两层 staged 执行：object → segment fanout（物理切片）→ frame（代表帧派生）。
 
@@ -926,27 +982,31 @@ def run_two_layer_video_segments(
         objects_uri, pipeline, video_field=video_field, object_partitions=object_partitions,
         object_order=object_order)
 
+    ledger, split_scene_fn, split_duration_fn, frame_fn = bind_video_pipeline(
+        pipeline, stages, task_id=task_id, seg_spec_override=seg_spec)
     if seg_spec is None:
         seg_spec = segment_spec_from_pipeline(stages.fanout_steps)
+    inject = {k: v for k, v in (("split_scene_fn", split_scene_fn), ("split_duration_fn", split_duration_fn))
+              if v is not None}
 
     if use_ray:
         seg_rows, fanout_stage_s, parallel_info = daft_video_fanout(
             survivors, seg_spec, segments_out,
-            fanout_partitions=fanout_partitions, use_ray=True)
+            fanout_partitions=fanout_partitions, use_ray=True, **inject)
     else:
         t1 = time.perf_counter()
-        seg_rows = build_video_segment_rows(survivors, seg_spec)
+        seg_rows = build_video_segment_rows(survivors, seg_spec, **inject)
         write_video_segments_lance(seg_rows, segments_out)
         fanout_stage_s = time.perf_counter() - t1
         parallel_info = {"runner": "python_serial", "fanout_partitions": 1,
                          "fanout_partitions_actual": 1, "parallel": False}
 
-    # frame stage(P-3 C1)：含 video_extract_frames_mapper 则执行——每段 seek 中点抽代表帧 →
+    # frame stage：含 video_extract_frames_mapper 则执行——每段 seek 中点抽代表帧 →
     # 独立 video_frames Lance + video_frame_failures(成功+失败==段数)；否则仅声明未跑。
     frame_op_names = [step_dj_ops(s) for s in stages.frame_steps]
     frame_metrics: dict[str, Any] | None = None
     if any(n == "video_extract_frames_mapper" for n in frame_op_names):
-        # task 声明的采样口径必须与实现一致(设计裁定 2026-07-29):本实现只做中点 seek;
+        # task 声明的采样口径必须与实现一致:本实现只做中点 seek;
         # task 若声明别的(如 all_keyframes)→ loud-fail,不让 task 语义与真实产物脱节。
         _decl = next((s.get("params", {}).get("frame_sampling_method")
                       for s in stages.frame_steps
@@ -956,7 +1016,7 @@ def run_two_layer_video_segments(
         fail_out = failures_out or (segments_out.rstrip("/") + "__frame_failures.lance")
         t2 = time.perf_counter()
         frame_metrics = run_video_frame_stage(
-            seg_rows, f_out, fail_out, use_ray=use_ray, frame_partitions=frame_partitions)
+            seg_rows, f_out, fail_out, use_ray=use_ray, frame_partitions=frame_partitions, frame_fn=frame_fn)
         frame_metrics["frame_stage_s"] = round(time.perf_counter() - t2, 6)
 
     counts = video_segment_rows_by_parent(seg_rows)
@@ -977,4 +1037,5 @@ def run_two_layer_video_segments(
         "frame_stage": frame_metrics,   # None=未跑;否则含 frames_uri/failures_uri/n_frames/n_failures/守恒
         "daft_parallel": parallel_info,
         "object_parallel": obj_parallel,   # 对象层 requested/actual 分区数（B3 object_stage 优化）
+        "operator_execution": ledger.report(),
     }

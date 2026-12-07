@@ -1,4 +1,4 @@
-"""golden acceptance 纯逻辑单测（设计裁定③ fail 条件）+ config 合法 + CLI dry gate。"""
+"""golden acceptance 纯逻辑单测（fail 条件）+ config 合法 + CLI dry gate。"""
 from __future__ import annotations
 
 import json

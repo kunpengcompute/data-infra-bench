@@ -95,9 +95,11 @@ def load_video_tier(cfg_path: str | Path, tier: str, version: str = "v1.0-trainv
         src = cfg_path.parent / Path(cfg["scene_source"]).name
         ht = load_tier(src, version, t["from_scene_tier"])
         names, names_sha = ht["names"], ht["names_sha256"]
-    frozen = t.get("bag_rollup_sha256") if profile == DEFAULT_PIXEL_FORMAT else \
-        ((t.get("profiles") or {}).get(profile) or {}).get("bag_rollup_sha256")
+    slot = t if profile == DEFAULT_PIXEL_FORMAT else ((t.get("profiles") or {}).get(profile) or {})
+    frozen = slot.get("bag_rollup_sha256")
     return {"tier": tier, "names": names, "names_sha256": names_sha, "bag_rollup_sha256": frozen,
+            # 尚无冻结值、且配置允许时，本次从原始数据构建的 bag 即确立冻结值（结果里记 freeze_state=first_build）
+            "freeze_on_first_build": bool(slot.get("freeze_on_first_build")) and not frozen,
             "encoder": vp["encoder"], "cameras": tuple(cfg["cameras"]), "video_profile": profile,
             "output_pixel_format": vp["output_pixel_format"]}
 
@@ -112,6 +114,15 @@ def sha256_file(path: str | Path, bufsize: int = 1 << 20) -> str:
                 break
             h.update(b)
     return h.hexdigest()
+
+
+def sha256_files(paths: list[str | Path], max_workers: int = 32) -> list[str]:
+    """逐个文件的 sha256，结果与输入同序；hashlib 处理大块时释放 GIL，用线程池并行（计时窗口外的核对）。"""
+    if len(paths) < 2:
+        return [sha256_file(p) for p in paths]
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=max(1, min(max_workers, len(paths)))) as pool:
+        return list(pool.map(sha256_file, paths))
 
 
 def bag_rollup(bags: list[dict[str, Any]]) -> str:

@@ -921,8 +921,9 @@ def test_b1c_candidate_runs_frozen_b1_and_matches_oracle_and_b2(e2e, tmp_path):
     reqs = build_requests(frozen["frames_uri"], shape="t10")
     rep = run_b1c_candidate(frozen["frames_uri"], frozen["streams_uri"], tmp_path / "b1c", ingest_result=e2e["ingest"],
                             requests=reqs, official_path=B1_OFFICIAL, exec_config=ExecConfig(worker_tensor_size="40x24"),
-                            fps=12, compare_results={"b2": b2["lance_outputs"]["ad_video_target_results"]})
+                            fps=12, warmup=1, compare_results={"b2": b2["lance_outputs"]["ad_video_target_results"]})
     assert rep["formal"] is False and rep["status"] == "ok", rep["results"]
+    assert rep["warmup_rounds"] == 1 and {w["round"] for w in rep["timing"]["windows"]} == {0}   # 预热轮不计时
     assert rep["experimental"] is True and rep["formal_blockers"] == ["b1_container_contract_unapproved"]
     assert rep["results"]["ok"] == rep["requests"]["targets"] == rep["results"]["oracle_match"]
     assert rep["compare_routes"]["b2"]["identical"] == rep["requests"]["targets"]
@@ -936,8 +937,8 @@ def test_b1c_flags_wrong_frame_instead_of_accepting_neighbour(e2e, tmp_path, mon
     from runner.ad_video_gop_dataloader import ExecConfig, build_requests
     real = m.load_official
 
-    def shifted(path):
-        mod = real(path)
+    def shifted(path, *args, **kwargs):
+        mod = real(path, *args, **kwargs)
         orig = mod.read_frames_batch_b1
         mod.read_frames_batch_b1 = lambda ds, rq, origin_us=0: [
             [(f[0] + 1, f[1], f[2], f[3]) if f is not None else None for f in row] for row in orig(ds, rq, origin_us)]

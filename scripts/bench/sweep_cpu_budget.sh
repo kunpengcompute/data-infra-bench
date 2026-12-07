@@ -72,13 +72,13 @@ case "$SWEEP_TASKS" in
   rep)
     SPECS=(
       "pipeline_text_vectorize_full_min:daft_ray"                       # CPU-bound，Daft 纯扩展曲线
-      "text_corpus_minhash_dedup:daft_ray"                             # MinHash=Daft-only(设计裁定 2026-07-22 裁定);DJ 仅显式诊断
+      "text_corpus_minhash_dedup:daft_ray"                             # MinHash=Daft-only;DJ 仅显式诊断
     ) ;;
   all)
     SPECS=(
       "pipeline_text_fineweb_full_min:daft_ray,datajuicer_native"
       "pipeline_text_vectorize_full_min:daft_ray"
-      "text_corpus_minhash_dedup:daft_ray"                             # MinHash=Daft-only(设计裁定 2026-07-22 裁定);DJ 仅显式诊断
+      "text_corpus_minhash_dedup:daft_ray"                             # MinHash=Daft-only;DJ 仅显式诊断
       "image_laion_clean_canonical:daft_ray,datajuicer_native"
       "image_coco_audit:daft_ray"
       "pipeline_pdf_full_min:daft_ray"

@@ -24,28 +24,34 @@ PROFILES = ("smoke", "cross_arch", "machine_max", "oob")
 # and native replacements (e.g. native_length_filter) are not tunable here.
 _INT, _BOOL01 = "int", "bool01"
 _LANCE_ENV = {"LANCE_CPU_THREADS": _INT, "LANCE_IO_THREADS": _INT}
+# Thread pools of Daft's native engine (Rust rayon / tokio). The controlled thread policy sets both to 1 so that
+# each Ray worker stays on one core, but Daft runs its native engine in a single RaySwordfishActor per node, which
+# that setting turns single-threaded: on 16 CPUs the same text query took about 2.6 times as long with 1 thread
+# as with the pools unset, and on a large budget the Swordfish process keeps only one or two cores busy.
+DAFT_NATIVE_THREAD_ENV = ("RAYON_NUM_THREADS", "TOKIO_WORKER_THREADS")
+_DAFT_THREAD_ENV = {name: _INT for name in DAFT_NATIVE_THREAD_ENV}
 _GENERIC_ENV = {"VOLC_UDF_CONCURRENCY": _INT, "VOLC_UDF_USE_PROCESS": _BOOL01, "VOLC_PROCESS_UDF_OPS": "ops",
-                "VOLC_UDF_BATCH_SIZE": _INT, **_LANCE_ENV}
+                "VOLC_UDF_BATCH_SIZE": _INT, **_LANCE_ENV, **_DAFT_THREAD_ENV}
 TUNABLE = {
     "text": {"profile": {"into_partitions": _INT, "fuse_mappers": "bool"},
              "env": {**_GENERIC_ENV, "VOLC_DEDUP_NATIVE_PROPAGATION": _BOOL01, "VOLC_DEDUP_NATIVE_THREADS": _INT},
              "args": {}},
     "image": {"profile": {"into_partitions": _INT, "fuse_mappers": "bool"}, "env": dict(_GENERIC_ENV), "args": {}},
-    "audio": {"profile": {}, "env": dict(_LANCE_ENV),
+    "audio": {"profile": {}, "env": {**_LANCE_ENV, **_DAFT_THREAD_ENV},
               "args": {"object-partitions": _INT, "fanout-partitions": _INT}},
-    "video": {"profile": {}, "env": dict(_LANCE_ENV),
+    "video": {"profile": {}, "env": {**_LANCE_ENV, **_DAFT_THREAD_ENV},
               "args": {"object-partitions": _INT, "fanout-partitions": _INT, "frame-partitions": _INT,
                        "object-order": ("input", "largest_first")}},
-    "pdf": {"profile": {}, "env": dict(_LANCE_ENV),
+    "pdf": {"profile": {}, "env": {**_LANCE_ENV, **_DAFT_THREAD_ENV},
             "args": {"object-partitions": _INT, "udf-concurrency": _INT, "udf-mode": ("actor_pool", "process"),
                      "document-order": ("input", "largest_first")}},
-    "ads": {"profile": {}, "env": {},
+    "ads": {"profile": {}, "env": dict(_DAFT_THREAD_ENV),
             "args": {"ingest-partitions": _INT, "partitions": _INT, "udf-concurrency": _INT, "build-workers": _INT}},
     "vector": {"profile": {}, "env": {}, "args": {}},
 }
 # Knobs that size an actor or thread pool inside the job; they may not exceed the job's CPU budget.
 _BUDGET_CAPPED = {"VOLC_UDF_CONCURRENCY", "VOLC_DEDUP_NATIVE_THREADS", "LANCE_CPU_THREADS", "udf-concurrency",
-                  "build-workers"}
+                  "build-workers", *DAFT_NATIVE_THREAD_ENV}
 
 
 def _tuning_value(name, kind, value):
@@ -105,7 +111,7 @@ def apply_tuning(command, kind, tuning, budget):
             command[command.index(flag) + 1] = str(value)
         else:
             command += [flag, str(value)]
-    thread_keys = set(LANCE_THREAD_ENV)
+    thread_keys = set(LANCE_THREAD_ENV) | set(DAFT_NATIVE_THREAD_ENV)
     if budget.get("thread_policy") == "controlled":
         budget["thread_env"] = {**(budget.get("thread_env") or {}),
                                 **{k: str(v) for k, v in tuning["env"].items() if k in thread_keys}}
@@ -231,7 +237,7 @@ def command_for(row, args, budget):
         return command
     if kind == "pdf":
         manifest = args.pdf_manifest or pdf_manifest_for(task)
-        return prefix + [str(ROOT / row["entry"]), "--manifest", str(manifest), "--use-ray",
+        return prefix + [str(ROOT / row["entry"]), "--task", str(task), "--manifest", str(manifest), "--use-ray",
                          "--ray-num-cpus", cpus, "--object-partitions", cpus, "--udf-concurrency", cpus,
                          "--out-dir", str(out / "tables"), "--result-json", str(out / "result.json"),
                          "--metrics-json", str(out / "metrics.json")]
@@ -249,7 +255,7 @@ def command_for(row, args, budget):
                             "--executor", "ray", "--ray-profile", budget["profile"], "--ray-num-cpus", cpus,
                             "--ingest-partitions", cpus, "--partitions", cpus, "--udf-concurrency", cpus,
                             "--build-workers", cpus]
-        for key in ("tables_dir", "tier", "sample_count", "media_engine_path", "media_importer", "fb_media_engine_path"):
+        for key in ("tables_dir", "tier", "sample_count", "warmup", "media_engine_path", "media_importer", "fb_media_engine_path"):
             if getattr(args, key, None) is not None:
                 command += ["--" + key.replace("_", "-"), str(getattr(args, key))]
         return command
@@ -314,6 +320,23 @@ def verify_runtime_receipts(kind, directory, budget):
             "cpu_binding": budget.get("cpu_binding"), "observed": records}
 
 
+OPERATOR_RECEIPTS = {"text": "generic", "image": "generic", "audio": "audio", "video": "video", "pdf": "pdf",
+                     "ads": "ads", "vector": "vector"}
+
+
+def verify_operator_receipts(kind, run_dir):
+    """声明 = 执行：执行器写的算子执行记录（runner/op_ledger.py）必须存在且全部 consistent。"""
+    files = sorted((run_dir / "operator_receipts").glob(f"{OPERATOR_RECEIPTS[kind]}-*.json"))
+    reports = [json.loads(path.read_text()) for path in files]
+    if not reports:
+        raise RuntimeError("operator execution receipt missing: the runner did not record declared vs executed operators")
+    bad = [{k: r.get(k) for k in ("runner", "unbound", "order_violations", "implicit")}
+           for r in reports if r.get("consistent") is not True]
+    if bad:
+        raise RuntimeError(f"declared operators and executed implementations differ: {bad}")
+    return {"ok": True, "receipts": reports}
+
+
 def main(argv=None):
     rows = load_inventory()
     parser = argparse.ArgumentParser(description=__doc__)
@@ -333,6 +356,7 @@ def main(argv=None):
                         help="AD video line: rgb24 (default, accepted baseline) or gray12le (test line, B1 optional)")
     parser.add_argument("--tier")
     parser.add_argument("--sample-count", type=int)
+    parser.add_argument("--warmup", type=int, help="AD video: untimed video-processing rounds before the timed ones")
     parser.add_argument("--machine", choices=("kunpeng950", "epyc9654"))
     parser.add_argument("--vector-python", action="append", metavar="LABEL=PATH")
     parser.add_argument("--tuning", type=Path, default=None,
@@ -408,6 +432,8 @@ def main(argv=None):
         if rc == 0:
             audit = verify_runtime_receipts(args.pipeline, Path(budget["receipt_dir"]), budget)
             (args.out_dir / "resource_audit.json").write_text(json.dumps(audit, indent=2))
+            operators = verify_operator_receipts(args.pipeline, args.out_dir)
+            (args.out_dir / "operator_audit.json").write_text(json.dumps(operators, ensure_ascii=False, indent=2))
     except Exception as exc:
         rc, error = 1, f"{type(exc).__name__}: {exc}"
     (args.out_dir / "process_threads.json").write_text(json.dumps(sampler.stop(), ensure_ascii=False, indent=2))

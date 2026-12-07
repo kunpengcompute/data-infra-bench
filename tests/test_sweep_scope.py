@@ -1,6 +1,6 @@
 """sweep_cpu_budget.sh 默认集合(rep/all)的引擎归属回归。
 
-设计裁定 2026-07-22 裁定：`text_corpus_minhash_dedup` 定为 **Daft-only**，DJ 实现只作显式语义
+`text_corpus_minhash_dedup` 定为 **Daft-only**，DJ 实现只作显式语义
 诊断，不进入默认 sweep。这里用脚本的 `SWEEP_LIST_ONLY` 可测接缝断言：
 1. MinHash 在 rep/all 默认集里都只有 daft_ray（不带 datajuicer_native）；
 2. 其它有 DJ 公平 baseline 的条目(fineweb/laion)仍保留 datajuicer_native（只精准剥 MinHash）；

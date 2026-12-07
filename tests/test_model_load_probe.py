@@ -1,4 +1,4 @@
-"""P-4 模型加载归因探针单测：emit 门控 + analyze 判决。
+"""模型加载归因探针单测：emit 门控 + analyze 判决。
 
 wall-clock 加载口径 = 加载区间 [ts-t_load, ts] 的**并集**（`_wall_union`），对两种模式都正确：
 - 串行重载(不重叠)→ 并集≈和 → wall 瓶颈;

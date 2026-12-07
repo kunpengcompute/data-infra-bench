@@ -42,6 +42,22 @@ def _derived_scope(root):
                 os.environ["VOLC_MEDIA_DERIVED_DIR"] = previous
 
 
+# 候选按算子名取步骤；两种声明顺序都接受（v1 把时长过滤声明在对象层、场景切分之前，与默认执行器一致），
+# 过滤作用在原片还是场景片段仍由显式 duration_filter_scope 决定。
+_VIDEO_PREP = ["video_ffmpeg_wrapped_mapper", "video_resize_resolution_mapper"]
+VIDEO_CANDIDATE_ORDERS = (
+    _VIDEO_PREP + ["video_split_by_scene_mapper", "video_duration_filter", "video_split_by_duration_mapper",
+                   "video_extract_frames_mapper"],
+    _VIDEO_PREP + ["video_duration_filter", "video_split_by_scene_mapper", "video_split_by_duration_mapper",
+                   "video_extract_frames_mapper"],
+)
+
+
+def _video_steps(pipeline):
+    from registry import step_dj_ops
+    return {step_dj_ops(step): step for step in pipeline}
+
+
 def validate_candidate_pipeline(modality, pipeline, *, duration_filter_scope=None):
     from registry import step_dj_ops
 
@@ -52,20 +68,18 @@ def validate_candidate_pipeline(modality, pipeline, *, duration_filter_scope=Non
         if not names:
             raise ValueError("audio candidate needs an object preparation pipeline")
     elif modality == "video":
-        expected = ["video_ffmpeg_wrapped_mapper", "video_resize_resolution_mapper",
-                    "video_split_by_scene_mapper", "video_duration_filter",
-                    "video_split_by_duration_mapper", "video_extract_frames_mapper"]
-        if names != expected:
+        if names not in VIDEO_CANDIDATE_ORDERS:
             raise ValueError("video candidate requires the declared preprocessing/scene/filter/duration/frame chain")
         if duration_filter_scope not in {"source", "segment"}:
             raise ValueError("candidate duration filter scope must explicitly be source or segment")
-        if pipeline[-1].get("params", {}).get("frame_sampling_method") != "midpoint":
+        steps = _video_steps(pipeline)
+        if steps["video_extract_frames_mapper"].get("params", {}).get("frame_sampling_method") != "midpoint":
             raise ValueError("video candidate supports the existing midpoint representative frame only")
-        threshold = float(pipeline[2].get("params", {}).get("threshold", 0.3))
-        seconds = float(pipeline[4].get("params", {}).get("segment_time", 4.0))
+        threshold = float(steps["video_split_by_scene_mapper"].get("params", {}).get("threshold", 0.3))
+        seconds = float(steps["video_split_by_duration_mapper"].get("params", {}).get("segment_time", 4.0))
         if not math.isfinite(threshold) or not 0 <= threshold <= 1 or not math.isfinite(seconds) or seconds <= 0:
             raise ValueError("invalid scene threshold or segment duration")
-        limits = pipeline[3].get("params", {})
+        limits = steps["video_duration_filter"].get("params", {})
         low, high = float(limits.get("min_duration", 0)), float(limits.get("max_duration", 600))
         if not all(math.isfinite(x) for x in (low, high)) or not 0 <= low <= high or high <= 0:
             raise ValueError("invalid candidate duration bounds")
@@ -143,7 +157,8 @@ def _video_one(result, pipeline, root, scope):
     with _stage(result, "extra_probe"):
         original = probe_source_video(source)
     result["original_duration_ms"] = original["duration_s"] * 1000
-    limits = pipeline[3].get("params", {})
+    steps = _video_steps(pipeline)
+    limits = steps["video_duration_filter"].get("params", {})
     low, high = float(limits.get("min_duration", 0)), float(limits.get("max_duration", 600))
     if scope == "source":
         passed = low <= original["duration_s"] <= high
@@ -154,7 +169,7 @@ def _video_one(result, pipeline, root, scope):
         if not passed:
             raise _Filtered("source_duration")
     current = source
-    for step in pipeline[:2]:
+    for step in (steps[name] for name in _VIDEO_PREP):
         result["at_step"] = step["dj_ops"]
         with _stage(result, "object_preparation"):
             observation = run_video_object_chain(current, [step])
@@ -164,8 +179,8 @@ def _video_one(result, pipeline, root, scope):
         current = observation["path"]
     result["processed_source_path"] = current
     result["at_step"] = "source_scene_and_duration_split"
-    split = split_source_video(current, root / "clips", threshold=float(pipeline[2]["params"]["threshold"]),
-                               segment_time_s=float(pipeline[4]["params"]["segment_time"]),
+    split = split_source_video(current, root / "clips", threshold=float(steps["video_split_by_scene_mapper"]["params"]["threshold"]),
+                               segment_time_s=float(steps["video_split_by_duration_mapper"]["params"]["segment_time"]),
                                duration_filter_scope=scope, min_duration_s=low, max_duration_s=high,
                                physical_scene_stage=True,
                                original_source_duration_prevalidated=scope == "source")
@@ -180,10 +195,12 @@ def _video_one(result, pipeline, root, scope):
     if scope == "segment":
         result["trace"].append({"op": "video_duration_filter", "scope": scope,
                                 "coordinate_basis": "processed_scene", "min_duration": low, "max_duration": high})
-    result["trace"].append({"op": "video_split_by_duration_mapper", "segment_time": pipeline[4]["params"]["segment_time"]})
+    result["trace"].append({"op": "video_split_by_duration_mapper",
+                            "segment_time": steps["video_split_by_duration_mapper"]["params"]["segment_time"]})
     if not split["segments"]:
         raise _Filtered("scene_duration")
-    spec = {"scene_threshold": pipeline[2]["params"]["threshold"], "segment_time_s": pipeline[4]["params"]["segment_time"],
+    spec = {"scene_threshold": steps["video_split_by_scene_mapper"]["params"]["threshold"],
+            "segment_time_s": steps["video_split_by_duration_mapper"]["params"]["segment_time"],
             "candidate": "source-v1", "duration_filter_scope": scope, "duration_bounds": [low, high]}
     fp, sampling_fp = seg_spec_fingerprint(spec), sampling_fingerprint()
     for segment in split["segments"]:

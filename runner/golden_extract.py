@@ -1,4 +1,4 @@
-"""Golden full-mode result extractor（设计裁定 2026-07-03 裁定③ 升级：配置闸→产物闸）。
+"""Golden full-mode result extractor（升级：配置闸→产物闸）。
 
 把一条 core pipeline 的**真实 run 产物**（run manifest + 物理 Lance 表）提取成
 `check_golden` 消费的 observed dict。职责分离：
@@ -749,7 +749,7 @@ def extract_observed(
     # run 未声明但 contract 要求的链路：留空 → check_golden 判断链（不 silent pass）
     observed["parent_link_ok"] = link_ok
 
-    # --- 派生代表帧(P-3 C1)：三表(segments/frames/frame_failures)集合守恒 + 一段一帧 + payload ---
+    # --- 派生代表帧：三表(segments/frames/frame_failures)集合守恒 + 一段一帧 + payload ---
     dfspec = contract.get("derived_frame")
     if dfspec:
         df_obs: dict[str, Any] = {}
@@ -762,7 +762,7 @@ def extract_observed(
             fr_parents = frv.column_values("parent_id") if frv else []
             fail_segs = failv.column_values("segment_id") if failv else []
             fr_set, fail_set = set(fr_parents), set(fail_segs)
-            # 集合守恒(设计裁定 2026-07-29):每段恰好落"成功帧"或"失败"之一——各自无重复 + 互斥 + 全覆盖。
+            # 集合守恒:每段恰好落"成功帧"或"失败"之一——各自无重复 + 互斥 + 全覆盖。
             # 只比总数会漏"重复一段+漏另一段"这种蒙混,故验集合。
             frames_unique = len(fr_parents) == len(fr_set)
             failures_unique = len(fail_segs) == len(fail_set)
@@ -806,7 +806,7 @@ def extract_observed(
     if contract.get("video_ingest_output"):
         observed["ad_video_ingest"] = _extract_ad_video_ingest(contract, run_result, open_errors, root)
 
-    # --- AD 视频 dataloader：逐目标 oracle + range 规划 + M1 冻结输入 ---
+    # --- AD 视频 dataloader：逐目标 oracle + range 规划 + 入湖冻结输入 ---
     if contract.get("video_dataloader_output"):
         observed["ad_video_dataloader"] = _extract_ad_video_dataloader(contract, run_result, open_errors, root)
 

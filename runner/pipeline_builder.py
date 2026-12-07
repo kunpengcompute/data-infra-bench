@@ -303,7 +303,7 @@ def _ad_assemble_udf(file_path, sample_token, channel, modality, timestamp):
     """批式组装 ad_index_json（多列；unmatched 行的 null 须显式处理，故用批 @daft.udf）。
 
     与 mapper 路径 dj_ad_index_real **共用** ops.ad_ops.assemble_ad_index_json，保证八键/
-    枚举/空值/字段顺序完全一致（设计裁定 2026-07-22 调整④）。aligned = 该行是否 join 命中。
+    枚举/空值/字段顺序完全一致。aligned = 该行是否 join 命中。
     """
     from ops.ad_ops import assemble_ad_index_json
 
@@ -1329,14 +1329,14 @@ def _apply_join(
 
     if dj_ops == "ad_index_lookup_join":
         # AD 样本索引对齐：left-join 列式 nuScenes 索引表 → 共用 assemble 组装 ad_index_json。
-        # 替代 ad_sensor_align_mapper 的逐行 7GB dict 查（P-4 反扩展修复）。
+        # 替代 ad_sensor_align_mapper 的逐行 7GB dict 查（反扩展修复）。
         params = step.get("params") or {}
         idx_rel = params.get("index_uri") or params.get("right_uri")
         if not idx_rel:
             raise ValueError("ad_index_lookup_join 需 params.index_uri（nuScenes 索引 Lance 路径）")
         idx_path = resolve_data_path(idx_rel)
         if not idx_path.exists():
-            # 设计裁定 2026-07-22 回退规则：声明 join 但索引缺失 → **明确失败**，不静默回退 mapper
+            # 回退规则：声明 join 但索引缺失 → **明确失败**，不静默回退 mapper
             # （否则 A/B 结果失真）。索引由 scripts/data/build_nusc_index_lance.py 预建。
             raise FileNotFoundError(
                 f"ad_index_lookup_join 索引不存在: {idx_path}；先跑 "
@@ -1481,7 +1481,7 @@ def _measure_lance_scan_baseline(lance_path: Path, field: str) -> tuple[float, f
 
 
 def _ad_alignment_meta(pipeline: list[dict[str, Any]]) -> dict[str, Any] | None:
-    """记录 AD 对齐模式到结果元数据(设计裁定 2026-07-22:alignment_mode/index 路径/行数)。
+    """记录 AD 对齐模式到结果元数据(alignment_mode/index 路径/行数)。
 
     模式由 task pipeline 声明的算子决定(唯一开关，无隐式特判/无环境覆盖)：
     含 ad_index_lookup_join → join；含 ad_sensor_align_mapper → mapper；都无 → None(非 AD，不污染)。
@@ -1917,6 +1917,12 @@ def run_daft_text_pipeline(
     _align_meta = _ad_alignment_meta(pipeline)
     if _align_meta is not None:
         metrics["ad_alignment"] = _align_meta
+
+    # 声明 = 执行：每个声明步骤一条记录，sink 按是否真写入计；正式入口核对（runner/op_ledger.py）
+    from runner.op_ledger import builder_report, write_operator_receipt
+    metrics["operator_execution_report"] = builder_report(
+        pipeline, operator_execution, sink_written=sink_step is not None and include_write_lance, task_id=None)
+    write_operator_receipt(metrics["operator_execution_report"], "generic")
 
     ray_init_s = float(api_timings["ray"]["elapsed_s"])
     timing_breakdown = build_daft_ray_timing_breakdown(

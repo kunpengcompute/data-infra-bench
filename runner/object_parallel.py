@@ -6,7 +6,7 @@
   1. 负值 loud-fail(不静默夹到 1，避免掩盖调用方 bug)；
   2. N>=2 才 into_partitions，N=1/None 原样(串行基线)；
   3. requested/actual 两个诚实指标(actual=真实 num_partitions，读不到给 None)。
-不碰 ffprobe/ffmpeg spawn 与转码逻辑(那是后续单独步，设计裁定 2026-07-25 口径)。
+不碰 ffprobe/ffmpeg spawn 与转码逻辑(那是后续单独步)。
 """
 from __future__ import annotations
 

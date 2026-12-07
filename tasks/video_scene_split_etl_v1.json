@@ -30,18 +30,19 @@
       }
     },
     {
-      "dj_ops": "video_split_by_scene_mapper",
-      "category": "mapper",
-      "params": {
-        "threshold": 0.3
-      }
-    },
-    {
       "dj_ops": "video_duration_filter",
       "category": "filter",
       "params": {
         "min_duration": 0.1,
         "max_duration": 600.0
+      },
+      "notes": "对象层：过滤预处理后整段视频的时长，在场景切分之前执行（执行器一直如此，声明顺序随之更正）"
+    },
+    {
+      "dj_ops": "video_split_by_scene_mapper",
+      "category": "mapper",
+      "params": {
+        "threshold": 0.3
       }
     },
     {

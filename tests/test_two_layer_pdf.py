@@ -414,3 +414,33 @@ def test_pdf_page_count_reads_page_tree_and_zero_on_error(tmp_path):
 def test_document_order_rejects_unknown_value():
     with pytest.raises(ValueError, match="document_order"):
         P._process_documents_on_ray([{"sample_id": "a"}], {}, 1, 1, "process", "smallest_first")
+
+
+def _pdf_without_mediabox(path: Path) -> Path:
+    """One page with no MediaBox on the page or its parent: pdfplumber cannot build the page."""
+    objs = [b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>", b"<< /Length 0 >>\nstream\n\nendstream"]
+    out, offsets = bytearray(b"%PDF-1.4\n"), []
+    for i, obj in enumerate(objs, 1):
+        offsets.append(len(out))
+        out += b"%d 0 obj\n" % i + obj + b"\nendobj\n"
+    xref = len(out)
+    out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objs) + 1)
+    out += b"".join(b"%010d 00000 n \n" % o for o in offsets)
+    out += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objs) + 1, xref)
+    path.write_bytes(bytes(out))
+    return path
+
+
+def test_page_tree_failure_is_document_open_failure_not_batch_abort(tmp_path):
+    """某页缺 MediaBox，pdfplumber 建页树抛 TypeError 拖垮整批；现记为文档打不开（零页、一条失败）。"""
+    pytest.importorskip("pdfplumber")
+    path = _pdf_without_mediabox(tmp_path / "no_mediabox.pdf")
+    pages, failure = P.extract_pdf_document(str(path), enable_ocr=False)
+    assert pages is None
+    assert failure["failure_code"] == "pdf_open_failed" and failure["stage"] == "open"
+    assert "TypeError" in failure["detail"]
+    doc = P.assemble_document(object_id=P.object_id_from_source("s"), file_path=str(path), page_extractions=pages,
+                              doc_failure=failure, embedder=_emb)
+    assert [f["failure_code"] for f in doc["pdf_failures"]] == ["pdf_open_failed"]
+    assert doc["pdf_pages"] == [] and doc["media_objects"][0]["document_status"] == "failed"

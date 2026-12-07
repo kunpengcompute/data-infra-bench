@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""audio 两层表 staged 执行 + Daft vs DJ 物理切片 derived-count 比对（设计裁定 2026-07-03 业务口径）。
+"""audio 两层表 staged 执行 + Daft vs DJ 物理切片 derived-count 比对（业务口径）。
 
     audio_objects → object stage（复用 audio_asr_prep_canonical 对象层算子）
       → 确定性 fixed_interval_ms plan → **两侧真实 ffmpeg 物理切片**（Daft 并行 / DJ 顺序）
@@ -74,8 +74,9 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="audio two-layer physical fanout + Daft/DJ derived-count compare")
     ap.add_argument("--task", required=True, help="audio task JSON（取 pipeline / 默认 objects Lance）")
     ap.add_argument("--objects-lance", default=None, help="canonical audio objects Lance（默认 task.input.path）")
-    ap.add_argument("--spec", default='{"strategy":"fixed_interval_ms","interval_ms":1000}',
-                    help="audio segmentation spec（plannable；默认 1000ms smoke）")
+    ap.add_argument("--spec", default=None,
+                    help="audio segmentation spec（plannable）；默认取任务声明的 audio_segment_mapper 参数，"
+                         "任务未声明切分时默认 1000ms 并记为隐式步骤；与声明不一致时报错")
     ap.add_argument("--segments-out", required=True, help="Daft 侧 audio_segments Lance 输出")
     ap.add_argument("--seg-dir", required=True, help="物理切片文件根目录")
     ap.add_argument("--dj-out", default=None,
@@ -118,10 +119,18 @@ def main() -> int:
     from runner.media_derived import configure_media_derived_run
     configure_media_derived_run(Path(args.segments_out).parent)
     pipeline = task.get("pipeline") or []
+    from runner.op_ledger import write_operator_receipt
+    from runner.two_layer_audio import bind_audio_pipeline
+    try:
+        ledger, declared_spec, object_steps, fanout_impl = bind_audio_pipeline(
+            pipeline, cli_spec=json.loads(args.spec) if args.spec else None, task_id=task.get("task_id"))
+    except ValueError as exc:
+        ap.error(str(exc))
+    args.spec = json.dumps(declared_spec)  # 下游统一读 args.spec：即声明的切分规格
     if args.candidate_mode:
         from runner.media_e2e_candidate import validate_candidate_pipeline
         from runner.segmentation_contract import normalize_spec
-        validate_candidate_pipeline("audio", pipeline)
+        validate_candidate_pipeline("audio", object_steps)
         if normalize_spec(json.loads(args.spec))["strategy"] not in {"fixed_interval_ms", "whole"}:
             ap.error("audio candidate requires physical interval/whole segmentation")
     from runner.ray_profile import apply_profile_parallelism
@@ -168,12 +177,14 @@ def main() -> int:
         record_primary_runtime("audio")
     if args.candidate_mode:
         from runner.media_e2e_candidate import run_candidate
-        record = run_candidate("audio", objects_lance, pipeline, args.segments_out,
+        record = run_candidate("audio", objects_lance, object_steps, args.segments_out,
                                artifact_dir=Path(args.seg_dir), spec=json.loads(args.spec), use_ray=use_ray,
                                media_field=args.audio_field,
                                object_partitions=object_partitions,
                                baseline_task_id=task["task_id"],
                                task_id=task["task_id"].split("@")[0] + "_observed_candidate@v1")
+        record["operator_execution"] = ledger.report()
+        write_operator_receipt(record["operator_execution"], "audio")
         if args.json_out:
             Path(args.json_out).parent.mkdir(parents=True, exist_ok=True)
             Path(args.json_out).write_text(json.dumps(record, ensure_ascii=False, indent=2) + "\n")
@@ -185,7 +196,6 @@ def main() -> int:
     from runner.segmentation_contract import is_plannable, spec_fingerprint
     from runner.two_layer_audio import (
         audio_segment_rows_by_parent,
-        daft_audio_fanout,
         run_audio_object_stage,
     )
 
@@ -199,11 +209,12 @@ def main() -> int:
     src_fp = _source_fingerprint(survivors)
 
     # ---- Daft 侧 fan-out：物理切片（Ray 下并行 / native 串行）----
-    daft_rows, daft_fanout_s, parallel_info = daft_audio_fanout(
+    daft_rows, daft_fanout_s, parallel_info = fanout_impl(
         survivors, spec, args.segments_out, os.path.join(args.seg_dir, "daft"),
         dry_run_plan=args.dry_run_plan, fanout_partitions=fanout_partitions,
         use_ray=use_ray)
     daft_counts = audio_segment_rows_by_parent(daft_rows)
+    write_operator_receipt(ledger.report(), "audio")
 
     # ---- 曲线模式（--skip-dj）：daft 侧完成即出结果，不跑 DJ/比对 ----
     if args.skip_dj:
@@ -230,6 +241,7 @@ def main() -> int:
                 "daft_fanout_stage_s": round(daft_fanout_s, 6),
                 "daft_parallel": parallel_info, "daft_segments": len(daft_rows),
                 "physical_products": phys, "dj_skipped": True, "final_ok": final_ok,
+                "operator_execution": ledger.report(),
                 # P2 shadow:段级 fanout + 对象层 策略推荐 vs 实际(观测,不改执行)。永不抛。
                 "parallelism_shadow": parallelism_shadow(
                     task, {"ray_num_cpus": ray_num_cpus}, "daft_ray", platform.machine(),
@@ -325,6 +337,7 @@ def main() -> int:
             "duration_parity": dur, "physical_products": phys, "gate": gate, "gate_ok": gate_ok,
             "duration_over_tol_flagged": dur["over_tol_count"] > 0,  # 诊断标记，非 fail
             "final_ok": final_ok,
+            "operator_execution": ledger.report(),
         }
         Path(args.json_out).parent.mkdir(parents=True, exist_ok=True)
         Path(args.json_out).write_text(json.dumps(record, ensure_ascii=False))

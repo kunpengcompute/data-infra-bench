@@ -19,13 +19,20 @@ TASK_ID = "pipeline_ad_video@v2"
 # hevc2raw 方法的测试线，用自己的 task_id / pipeline_id 记录结果，两线成绩不混比。每线的默认值见任务的 video_profiles。
 VIDEO_PROFILES = {"rgb24": (TASK_ID, PIPELINE_ID),
                   "gray12le": ("pipeline_ad_video_gray12le@v1", "pipeline_ad_video_gray12le")}
-PROFILE_OVERRIDABLE = ("tier", "sample_count", "sample_seed", "worker_tensor_size", "build_workers", "rounds")
+PROFILE_OVERRIDABLE = ("tier", "sample_count", "sample_seed", "worker_tensor_size", "build_workers", "rounds", "warmup")
 
 
 def positive_int(value):
     number = int(value)
     if number <= 0:
         raise argparse.ArgumentTypeError("must be positive")
+    return number
+
+
+def non_negative_int(value):
+    number = int(value)
+    if number < 0:
+        raise argparse.ArgumentTypeError("must be >= 0")
     return number
 
 
@@ -55,7 +62,7 @@ def resolve_launch(task, args):
     config["video_profile"] = video_profile
     config["task_id"] = VIDEO_PROFILES[video_profile][0]
     for key in PROFILE_OVERRIDABLE:
-        if getattr(args, key) is not None:
+        if getattr(args, key, None) is not None:
             config[key] = getattr(args, key)
     resources = config["resources"]
     profile = args.ray_profile or resources["ray_profile"]
@@ -80,6 +87,9 @@ def resolve_launch(task, args):
     for key in ("sample_count", "build_workers", "rounds"):
         if type(config[key]) is not int or config[key] < 1:
             raise ValueError(f"invalid {key}")
+    config.setdefault("warmup", 0)
+    if type(config["warmup"]) is not int or config["warmup"] < 0:
+        raise ValueError("invalid warmup")
     for key in ("ray_num_cpus", "ingest_partitions", "partitions", "udf_concurrency"):
         if type(resources[key]) is not int or not 1 <= resources[key] <= cpus:
             raise ValueError(f"invalid resource {key}")
@@ -102,10 +112,11 @@ def resolve_launch(task, args):
 def workflow_command(config, args, tables, workflow_result):
     resources = config["resources"]
     argv = [sys.executable, str(ROOT / "scripts/pipelines/run_ad_video_sampling_candidate.py"),
-            "--tier", config["tier"], "--build-nusc-root", str(Path(args.nusc_root).resolve()),
+            "--task", str(Path(args.task).resolve()), "--tier", config["tier"], "--build-nusc-root", str(Path(args.nusc_root).resolve()),
             "--tables-dir", str(tables), "--build-workers", str(config["build_workers"]),
             "--sample-count", str(config["sample_count"]), "--sample-seed", str(config["sample_seed"]),
             "--worker-tensor-size", config["worker_tensor_size"], "--rounds", str(config["rounds"]),
+            "--warmup", str(config["warmup"]),
             "--media-python", str(Path(args.media_python).resolve()),
             "--media-fork-root", str(Path(args.media_fork_root).resolve()),
             "--ray-num-cpus", str(resources["ray_num_cpus"]),
@@ -162,6 +173,7 @@ def main(argv=None):
     for name in ("sample-count", "build-workers", "rounds", "ray-num-cpus", "ingest-partitions", "partitions", "udf-concurrency",
                  "udf-batch-size", "decode-threads"):
         parser.add_argument("--" + name, type=positive_int)
+    parser.add_argument("--warmup", type=non_negative_int, help="untimed video-processing rounds before the timed ones")
     parser.add_argument("--sample-seed", type=int)
     parser.add_argument("--worker-tensor-size")
     parser.add_argument("--dry-run", action="store_true", help="print the resolved launch without importing Ray or writing output")

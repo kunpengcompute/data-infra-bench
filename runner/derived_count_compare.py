@@ -18,7 +18,7 @@ from typing import Any, Mapping
 from runner.segmentation_contract import is_plannable, normalize_spec, spec_fingerprint
 
 # ---------------------------------------------------------------------------
-# keyframe 专用容差 profile（设计裁定 2026-07-03 ratify）
+# keyframe 专用容差 profile
 # ---------------------------------------------------------------------------
 # **严格限定**：只对 segmentation spec = keyframe 的 Daft(PyAV) vs DJ(ffmpeg) fanout 生效。
 # 原因：Daft read_video_frames 数 IDR/packet keyframe；DJ/ffmpeg pict_type==I 还把 open-GOP

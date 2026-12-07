@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ============================================================
-# object_partitions N-sweep 两机通用入口(B3 标定,设计裁定 2026-07-25)。
+# object_partitions N-sweep 两机通用入口(B3 标定)。
 #
 # 一条命令两台机(ARM/x86)都能跑——不手动 conda activate、不硬编 LD_LIBRARY_PATH:
 #   - PY 由 scripts/env/resolve_py.sh 自动解析(对齐 pin 的 xarch,两种 conda 前缀都扫);

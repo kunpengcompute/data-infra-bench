@@ -31,6 +31,7 @@ ROOT = Path(__file__).resolve().parents[1]
 CONFIG = ROOT / "configs/pipelines/primary7_datasets.json"
 BUILD_RECORD_VERSION = 1
 FILE_DATASETS = ("image", "audio", "video", "pdf")
+TEXT_LANCE_SOURCE = "lance_source"     # raw_dir/<this>/<name>.lance: a text corpus already built from the shards
 SHARED_DEST = ("image", "video")      # all archives extract into one directory; markers list each archive's members
 
 
@@ -69,11 +70,46 @@ def expand_url_files(patterns: Iterable[str]) -> list[str]:
     return out
 
 
+MARKER_RE = re.compile(r"^\.(?P<archive>.+)\.extracted\.json$")
+
+
+def marker_glob(spec: Mapping[str, Any]) -> str:
+    """Where extraction markers sit under extract_dir (see archive_dest)."""
+    return {"audio": "*/*/.*.extracted.json", "pdf": "*/.*.extracted.json"}.get(spec["kind"], ".*.extracted.json")
+
+
+def marker_archive_rel(spec: Mapping[str, Any], marker_rel: str) -> str | None:
+    """The raw_dir-relative archive path an extraction marker stands for (marker path relative to extract_dir)."""
+    path = PurePosixPath(marker_rel)
+    m = MARKER_RE.match(path.name)
+    if not m:
+        return None
+    name = m.group("archive")
+    if spec["kind"] == "audio":            # extracted/<locale>/<subset>/.<name>.extracted.json
+        return f"audio/{path.parent.parent.name}/{path.parent.name}/{name}" if len(path.parts) == 3 else None
+    prefix = PurePosixPath(spec["archive_glob"]).parent
+    return name if str(prefix) == "." else f"{prefix}/{name}"
+
+
 def list_archives(spec: Mapping[str, Any], root: Path, only: Iterable[str] | None = None) -> list[Path]:
-    """Archives under raw_dir matching archive_glob; `only` narrows to names / globs relative to raw_dir."""
+    """Archives under raw_dir matching archive_glob; `only` narrows to names / globs relative to raw_dir.
+
+    An archive already extracted elsewhere and copied here without its tar (extract_dir holds its members and
+    extraction marker, e.g. a colleague's processed data on the storage host) is listed at its raw_dir path
+    although that file is absent; extract_archive then reuses the marker, and the build record is the same as
+    from the tar (the checksum rollup is over the member files)."""
     import fnmatch
     raw = root / spec["raw_dir"]
     found = sorted(p for p in raw.glob(spec["archive_glob"]) if p.is_file())
+    if spec.get("extract_dir"):
+        base = root / spec["extract_dir"]
+        have = {p.relative_to(raw).as_posix() for p in found}
+        for marker in base.glob(marker_glob(spec)):
+            rel = marker_archive_rel(spec, marker.relative_to(base).as_posix())
+            if rel and rel not in have and fnmatch.fnmatch(rel, spec["archive_glob"]):
+                found.append(raw / rel)
+                have.add(rel)
+        found.sort()
     if only is None:
         return found
     pats = list(only)
@@ -113,6 +149,13 @@ def extract_archive(spec: Mapping[str, Any], root: Path, archive: Path) -> dict[
     """Extract the kept members of one archive. Re-running reuses the recorded result."""
     dest = archive_dest(spec, root, archive)
     marker = dest / f".{archive.name}.extracted.json"
+    if not archive.is_file():             # extracted members and marker copied without the tar
+        if not marker.is_file():
+            raise FileNotFoundError(f"{archive}: neither the archive nor its extraction marker {marker}")
+        done = json.loads(marker.read_text(encoding="utf-8"))
+        if spec["kind"] in SHARED_DEST and "kept_members" not in done:
+            raise ValueError(f"{marker}: no kept_members, cannot use the extraction without its archive")
+        return dict(done, from_marker=True)
     size = archive.stat().st_size
     if marker.is_file():
         done = json.loads(marker.read_text(encoding="utf-8"))
@@ -280,6 +323,7 @@ def build_files(name: str, *, root: Path | None = None, limit: int = 0, per_spli
               "archives": [{"name": s["archive"], "bytes": s["archive_bytes"], "members": s["members"], "kept": s["kept"]}
                            for s in extracted],
               "members_total": sum(s["members"] for s in extracted), "kept_total": sum(s["kept"] for s in extracted),
+              "archives_from_markers": sum(1 for s in extracted if s.get("from_marker")) or None,
               "excluded_by_ext": excluded, "other_ext": other, **found, "limit": limit or None,
               "per_split_limit": per_split_limit or None, "only": list(only) if only is not None else None,
               "rows": len(entries), "bytes_total": sum(e["bytes"] for e in entries),
@@ -325,11 +369,62 @@ def build_text(*, root: Path | None = None, limit_rows: int = 0, batch_rows: int
         import fnmatch
         pats = list(only)
         shards = [p for p in shards if any(fnmatch.fnmatch(p.relative_to(raw).as_posix(), pat) for pat in pats)]
-    if not shards:
-        raise FileNotFoundError(f"no parquet shards under {raw} (only={only})")
     text_col, id_col = spec["columns"]["text"], spec["columns"]["upstream_id"]
+    lance_sources = sorted(p for p in (raw / TEXT_LANCE_SOURCE).glob("*.lance") if p.is_dir())
+    parquet_rows = sum(pq.ParquetFile(p).metadata.num_rows for p in shards)
+    use_lance = bool(lance_sources) and (not shards or bool(limit_rows and parquet_rows < limit_rows))
+    if use_lance and len(lance_sources) > 1:
+        raise ValueError(f"several Lance sources under {raw / TEXT_LANCE_SOURCE}: {[p.name for p in lance_sources]}")
+    if not shards and not use_lance:
+        raise FileNotFoundError(f"no parquet shards under {raw} (only={only})")
     schema = pa.schema([("text", pa.large_string()), ("source_doc_id", pa.int64()), ("fineweb_id", pa.large_string())])
     used: list[dict[str, Any]] = []
+    prefix_check: dict[str, Any] | None = None
+
+    def parquet_parts():
+        for shard in shards:
+            pf = pq.ParquetFile(shard)
+            names = set(pf.schema_arrow.names)
+            if {text_col, id_col} - names:
+                raise ValueError(f"{shard}: missing columns {sorted({text_col, id_col} - names)}")
+            yield ({"shard": shard.relative_to(raw).as_posix(), "bytes": shard.stat().st_size},
+                   ((b.column(0), b.column(1)) for b in pf.iter_batches(batch_size=batch_rows, columns=[text_col, id_col])))
+
+    def lance_parts():
+        """A Lance corpus already built from the same shards (rows in shard path order, e.g. a colleague's
+        processed text on the storage host): read in row order; the upstream id is kept when it has one."""
+        source = lance.dataset(str(lance_sources[0]))
+        names = set(source.schema.names)
+        if text_col not in names:
+            raise ValueError(f"{lance_sources[0]}: no {text_col!r} column ({sorted(names)})")
+        ids = next((c for c in ("fineweb_id", id_col) if c in names), None)
+        cols = [text_col] + ([ids] if ids else [])
+        yield ({"lance": lance_sources[0].relative_to(raw).as_posix(), "rows": source.count_rows(), "id_column": ids},
+               ((b.column(0), b.column(1) if ids else pa.nulls(b.num_rows, pa.large_string()))
+                for b in source.to_batches(columns=cols, batch_size=batch_rows, scan_in_order=True)))
+
+    if use_lance and shards:
+        # The Lance rows must be the parquet rows in order: compare the first local shard's text with the
+        # same leading Lance rows and record the result (a mismatch is reported, not fatal).
+        first = pq.ParquetFile(shards[0])
+        n = min(first.metadata.num_rows, limit_rows or first.metadata.num_rows)
+        want, got, seen = hashlib.sha256(), hashlib.sha256(), 0
+        for b in first.iter_batches(batch_size=batch_rows, columns=[text_col]):
+            for t in b.column(0).slice(0, n - seen).to_pylist():
+                want.update((t or "").encode("utf-8", errors="ignore") + b"\0")
+            seen += min(b.num_rows, n - seen)
+            if seen >= n:
+                break
+        seen = 0
+        for b in lance.dataset(str(lance_sources[0])).to_batches(columns=[text_col], batch_size=batch_rows,
+                                                                  scan_in_order=True):
+            for t in b.column(0).slice(0, n - seen).to_pylist():
+                got.update((t or "").encode("utf-8", errors="ignore") + b"\0")
+            seen += min(b.num_rows, n - seen)
+            if seen >= n:
+                break
+        prefix_check = {"parquet_shard": shards[0].relative_to(raw).as_posix(), "rows": n,
+                        "rows_compared": seen, "match": seen == n and want.hexdigest() == got.hexdigest()}
     text_hash = hashlib.sha256()
     row_hashes: list[str] = []
     from runner.input_fingerprint import _row_hash
@@ -340,20 +435,17 @@ def build_text(*, root: Path | None = None, limit_rows: int = 0, batch_rows: int
 
     def batches():
         ordinal = 0
-        for shard in shards:
-            pf = pq.ParquetFile(shard)
-            names = set(pf.schema_arrow.names)
-            if {text_col, id_col} - names:
-                raise ValueError(f"{shard}: missing columns {sorted({text_col, id_col} - names)}")
+        for part, columns in (lance_parts() if use_lance else parquet_parts()):
             taken = 0
-            for batch in pf.iter_batches(batch_size=batch_rows, columns=[text_col, id_col]):
+            for text_array, id_array in columns:
                 if limit_rows and ordinal >= limit_rows:
                     break
                 if limit_rows:
-                    batch = batch.slice(0, limit_rows - ordinal)
-                n = batch.num_rows
-                texts = batch.column(0).cast(pa.large_string())
-                ids = batch.column(1).cast(pa.large_string())
+                    text_array = text_array.slice(0, limit_rows - ordinal)
+                    id_array = id_array.slice(0, limit_rows - ordinal)
+                n = len(text_array)
+                texts = text_array.cast(pa.large_string())
+                ids = id_array.cast(pa.large_string())
                 for i, (t, uid) in enumerate(zip(texts.to_pylist(), ids.to_pylist())):
                     text_hash.update((t or "").encode("utf-8", errors="ignore") + b"\0")
                     row = {"text": t, "source_doc_id": ordinal + i, "fineweb_id": uid}
@@ -362,7 +454,7 @@ def build_text(*, root: Path | None = None, limit_rows: int = 0, batch_rows: int
                 yield pa.record_batch([texts, pa.array(range(ordinal, ordinal + n), pa.int64()), ids], schema=schema)
                 ordinal += n
                 taken += n
-            used.append({"shard": shard.relative_to(raw).as_posix(), "bytes": shard.stat().st_size, "rows_taken": taken})
+            used.append({**part, "rows_taken": taken})
             if limit_rows and ordinal >= limit_rows:
                 break
 
@@ -393,6 +485,7 @@ def build_text(*, root: Path | None = None, limit_rows: int = 0, batch_rows: int
     (root / out["manifest"]).write_text(json.dumps(manifest, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
     record = {"dataset": spec["dataset"], "case_id": spec["case_id"], "contract": "configs/pipelines/primary7_datasets.json",
               "shards": used, "rows": rows, "limit": limit_rows or None, "only": list(only) if only is not None else None, "text_sha256": text_hash.hexdigest(),
+              "source": "lance" if use_lance else "parquet", "lance_prefix_check": prefix_check,
               "input_fingerprint": fingerprint, "output": out["lance"], "jsonl_mirror": out["jsonl_mirror"]}
     write_record(root / out["record"], record)
     return record

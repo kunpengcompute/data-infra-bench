@@ -39,6 +39,71 @@ def psnr_db(a: Any, b: Any, peak: float = 255.0) -> float:
     return math.inf if mse == 0.0 else 10.0 * math.log10(peak ** 2 / mse)
 
 
+ORACLE_WORKERS_ENV = "VOLC_ADS_ORACLE_WORKERS"
+
+
+def _cpu_count() -> int:
+    import os
+    try:
+        return len(os.sched_getaffinity(0))
+    except AttributeError:          # 非 Linux
+        return os.cpu_count() or 1
+
+
+def oracle_workers(n_streams: int) -> int:
+    """oracle 解码的进程数：默认 min(流数, 本进程可用核数)；VOLC_ADS_ORACLE_WORKERS=1 退回逐条串行。"""
+    import os
+    raw = os.environ.get(ORACLE_WORKERS_ENV)
+    cap = int(raw) if raw else _cpu_count()
+    if cap < 1:
+        raise ValueError(f"{ORACLE_WORKERS_ENV} must be a positive integer, got {raw!r}")
+    return max(1, min(n_streams, cap))
+
+
+def decode_stream_file(path: str | Path, pixel_format: str, output_size: tuple[int, int] | None, *,
+                       keep: set[int] | None = None, sha_only: set[int] | None = None,
+                       threads: int = 0) -> tuple[dict[int, str], dict[int, Any], int]:
+    """从第 0 帧顺序完整解码一条 stream.bin；threads=0 为 libavcodec 自动多线程。输出与线程数无关。"""
+    import av
+    from runner.ad_video_common import frame_pixels, pixel_array, resize_pixels
+    hashes: dict[int, str] = {}
+    pixels: dict[int, Any] = {}
+    n = 0
+    with av.open(str(path), format="hevc") as container:
+        # oracle 在停表后执行，多线程只为缩短复核时间；顺序解码输出与线程数无关
+        stream = container.streams.video[0]
+        stream.thread_type = "AUTO"
+        stream.codec_context.thread_count = threads
+        for frame in container.decode(stream):
+            arr = pixel_array(frame_pixels(frame, pixel_format), frame.height, frame.width, pixel_format)
+            if output_size is not None:
+                # 公共缩放：只为被请求 / 被保留的帧缩放并算 sha（其余帧仍完整顺序解码，只是不缩放）
+                want = sha_only if sha_only is not None else keep
+                if want is not None and n not in want:
+                    n += 1
+                    continue
+                arr = resize_pixels(arr, *output_size, pixel_format)
+            hashes[n] = hashlib.sha256(arr.tobytes()).hexdigest()
+            if keep is not None and n in keep:
+                pixels[n] = arr
+            n += 1
+    return hashes, pixels, n
+
+
+def _check_and_decode(task: tuple, threads: int) -> tuple[str, str, dict[int, str], int | None]:
+    """一条流：核对文件存在、字节数与 sha256，通过后顺序完整解码，只回传被请求帧的 sha（进程池任务）。"""
+    sid, path, want_bytes, want_sha, pixel_format, output_size, need = task
+    p = Path(path)
+    if not p.is_file():
+        return path, "missing", {}, None
+    if p.stat().st_size != want_bytes or sha256_file(p) != want_sha:
+        return path, "mismatch", {}, None
+    need_set = set(need)
+    hashes, _, n = decode_stream_file(p, pixel_format, tuple(output_size) if output_size else None,
+                                      sha_only=need_set, threads=threads)
+    return path, "ok", {k: v for k, v in hashes.items() if k in need_set}, n
+
+
 class IndependentOracle:
     """从请求清单 + 冻结的 frames/streams 表独立算出每个有序目标的期望结果。"""
 
@@ -153,53 +218,47 @@ class IndependentOracle:
     # ------------------------------------------------------------ 顺序完整解码
     def _decode_stream(self, sid: str, keep: set[int] | None = None,
                        sha_only: set[int] | None = None) -> tuple[dict[int, str], dict[int, Any], int]:
-        import av
         path = stream_file(self.stream_root, self.streams[sid]["stream_key"])
-        hashes: dict[int, str] = {}
-        pixels: dict[int, Any] = {}
-        n = 0
-        with av.open(str(path), format="hevc") as container:
-            # oracle 在停表后执行，用 libavcodec 自动多线程只为缩短复核时间；顺序解码输出与线程数无关
-            stream = container.streams.video[0]
-            stream.thread_type = "AUTO"
-            stream.codec_context.thread_count = 0
-            for frame in container.decode(stream):
-                from runner.ad_video_common import frame_pixels, pixel_array
-                arr = pixel_array(frame_pixels(frame, self.pixel_format), frame.height, frame.width, self.pixel_format)
-                if self.output_size is not None:
-                    # 公共缩放：只为被请求 / 被保留的帧缩放并算 sha（其余帧仍完整顺序解码，只是不缩放）
-                    want = sha_only if sha_only is not None else keep
-                    if want is not None and n not in want:
-                        n += 1
-                        continue
-                    from runner.ad_video_common import resize_pixels
-                    arr = resize_pixels(arr, *self.output_size, self.pixel_format)
-                hashes[n] = hashlib.sha256(arr.tobytes()).hexdigest()
-                if keep is not None and n in keep:
-                    pixels[n] = arr
-                n += 1
-        return hashes, pixels, n
+        return decode_stream_file(path, self.pixel_format, self.output_size, keep=keep, sha_only=sha_only)
 
     def decode(self) -> dict[str, dict[str, Any]]:
-        """被请求的每条流：文件 sha 对账 + 从头顺序完整解码到 EOF，记下被请求帧的 RGB sha。"""
+        """被请求的每条流：文件 sha 对账 + 从头顺序完整解码到 EOF，记下被请求帧的 RGB sha。
+
+        各流相互独立，按流分给 spawn 进程池并行（oracle_workers）；每条流仍从第 0 帧顺序完整解码，
+        结果与逐条串行完全相同，问题按流 id 顺序登记。
+        """
         need: dict[str, set[int]] = defaultdict(set)
         for e in self.expected:
             if e["status"] == "ok":
                 need[e["stream_id"]].add(e["frame_seq_id"])
+        tasks = []
+        for sid in sorted(need):
+            st = self.streams.get(sid)
+            if st is not None:
+                tasks.append((sid, str(stream_file(self.stream_root, st["stream_key"])), int(st["stream_bytes"]),
+                              st["stream_sha256"], self.pixel_format, self.output_size, sorted(need[sid])))
+        workers = oracle_workers(len(tasks))
+        threads = max(1, _cpu_count() // workers) if workers > 1 else 0
+        if workers > 1:
+            import multiprocessing
+            from concurrent.futures import ProcessPoolExecutor
+            with ProcessPoolExecutor(max_workers=workers, mp_context=multiprocessing.get_context("spawn")) as pool:
+                done = dict(zip((t[0] for t in tasks), pool.map(_check_and_decode, tasks, [threads] * len(tasks))))
+        else:
+            done = {t[0]: _check_and_decode(t, threads) for t in tasks}
         for sid in sorted(need):
             st = self.streams.get(sid)
             if st is None:
                 self.problems.append(f"流 {sid} 在 frames 表有帧但 streams 表没有")
                 continue
-            path = stream_file(self.stream_root, st["stream_key"])
-            check = {"path": str(path), "file_ok": False, "n_decoded": None, "n_frames": int(st["n_frames"])}
-            if not path.is_file():
+            path, state, hashes, n = done[sid]
+            check = {"path": path, "file_ok": False, "n_decoded": None, "n_frames": int(st["n_frames"])}
+            if state == "missing":
                 self.problems.append(f"流 {sid} 的 stream.bin 不存在：{path}")
-            elif path.stat().st_size != int(st["stream_bytes"]) or sha256_file(path) != st["stream_sha256"]:
+            elif state == "mismatch":
                 self.problems.append(f"流 {sid} 的 stream.bin 与 streams 表记录的字节数/sha256 不符")
             else:
                 check["file_ok"] = True
-                hashes, _, n = self._decode_stream(sid, sha_only=need[sid])
                 check["n_decoded"] = n
                 if n != int(st["n_frames"]):
                     self.problems.append(f"流 {sid} 顺序解码得到 {n} 帧，streams 表记 {st['n_frames']} 帧")

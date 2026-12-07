@@ -1,4 +1,4 @@
-"""target_14 路由矩阵回归(设计裁定 2026-07-25 点4):14 条逐条断言 layer/主轴/workload_kind/rule_id/source。
+"""target_14 路由矩阵回归:14 条逐条断言 layer/主轴/workload_kind/rule_id/source。
 
 验证**适用域正确**(不只 source=derived):
 - 已标定结构 → derived + 对应 rule_id;

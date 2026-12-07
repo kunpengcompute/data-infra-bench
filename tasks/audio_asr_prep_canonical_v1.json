@@ -65,6 +65,15 @@
         "min_duration": 0.5,
         "max_duration": 10.5
       }
+    },
+    {
+      "dj_ops": "audio_segment_mapper",
+      "category": "fanout",
+      "params": {
+        "strategy": "fixed_interval_ms",
+        "interval_ms": 1000
+      },
+      "notes": "切分层：对象层存活音频按 1000 ms 固定间隔物理切段写 audio_segments（原来由脚本 --spec 默认值决定、未声明）"
     }
   ],
   "engine_overrides": {

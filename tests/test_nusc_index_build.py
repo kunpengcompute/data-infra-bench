@@ -1,4 +1,4 @@
-"""nuScenes Lance 索引表构建的记录抽取回归（P-4 AD 反扩展修复·数据侧）。
+"""nuScenes Lance 索引表构建的记录抽取回归（AD 反扩展修复·数据侧）。
 
 验证 iter_nusc_index_records 与 build_table 的解析口径：basename join 键 + 对齐字段正确、
 逐行不堆 dict。真实全量建表/join A/B 由集成运行验证；本地用合成 metadata 守解析正确性。

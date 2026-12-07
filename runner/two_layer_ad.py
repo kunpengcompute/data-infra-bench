@@ -1,6 +1,6 @@
 """两层 AD (nuScenes) pipeline —— 深度 Golden 合同（C3）七表产物 runner。
 
-定稿合同：configs/golden_acceptance.json（设计裁定 2026-08-05 ratify）。把 AD 从单列
+定稿合同：configs/golden_acceptance.json。把 AD 从单列
 `ad_index_json` 升级为**被输入引用的 nuScenes 实体七表 + 父链 + 失败路由**：
 
     media_objects ─┬─ ad_sensor_frames ── parent_id → ad_samples

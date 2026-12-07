@@ -236,3 +236,59 @@ def test_webvision_same_image_with_two_extensions_keeps_the_first_by_path(tmp_pa
         (base / name).write_bytes(name.encode())
     entries, found = p7.discover(spec, tmp_path)
     assert [e["path"].name for e in entries] == ["a.jpg", "b.jpg"] and found["duplicates_dropped"] == 1
+
+
+def test_extracted_members_with_markers_build_the_same_input_without_the_archives(tmp_path):
+    """Storage holding a colleague's processed data (extract_dir + markers, no tars) builds the same record."""
+    pytest.importorskip("lance")
+    import shutil
+    cases = {
+        "image": ({"webvision_train_00.tar": {"g/q1/a.jpg": b"a", "g/q1/b.jpg": b"b"},
+                   "webvision_train_01.tar": {"g/q2/c.jpg": b"c"}}, ["webvision_train_01.tar"]),
+        "audio": ({"audio/ab/dev/ab_dev_0.tar": {"ab_dev_0/common_voice_ab_1.mp3": b"1"},
+                   "audio/cy/dev/cy_dev_0.tar": {"cy_dev_0/common_voice_cy_1.mp3": b"2"},
+                   "audio/cy/train/cy_train_0.tar": {"cy_train_0/common_voice_cy_9.mp3": b"9"}}, ["audio/*/dev/*_dev_0.tar"]),
+        "pdf": ({"pdfa-eng-train-0000.tar": {"100.pdf": b"%PDF-a"}, "pdfa-eng-train-0001.tar": {"100.pdf": b"%PDF-b"}},
+                ["pdfa-eng-train-000[1].tar"]),
+        "video": ({"pixabay_v2_tar/folder_01.tar.gz": {"folder_01/v1.mp4": b"v1"},
+                   "pixabay_v2_tar/folder_02.tar.gz": {"folder_02/v2.mp4": b"v2"}}, ["pixabay_v2_tar/folder_02.tar.gz"]),
+    }
+    for name, (archives, only) in cases.items():
+        spec = p7.spec_for(name)
+        first, second = tmp_path / name / "a", tmp_path / name / "b"
+        for rel, members in archives.items():
+            _tar(first / spec["raw_dir"] / rel, members, gz=rel.endswith(".gz"))
+        p7.build_files(name, root=first, workers=2)              # extract everything
+        want = p7.build_files(name, root=first, only=only, workers=2)
+        shutil.copytree(first / spec["extract_dir"], second / spec["extract_dir"])   # no tars on this side
+        assert sorted(a.relative_to(second / spec["raw_dir"]).as_posix() for a in p7.list_archives(spec, second)) \
+            == sorted(archives)
+        got = p7.build_files(name, root=second, only=only, workers=2)
+        assert (got["rows"], got["checksum_rollup"], got["archives"]) == (want["rows"], want["checksum_rollup"], want["archives"])
+        assert got["archives_from_markers"] == len(got["archives"]) and want["archives_from_markers"] is None
+        assert p7.check(name, root=second)["ok"]
+
+
+def test_text_reads_the_processed_lance_when_local_shards_fall_short(tmp_path):
+    pa = pytest.importorskip("pyarrow")
+    lance = pytest.importorskip("lance")
+    import pyarrow.parquet as pq
+    spec = p7.spec_for("text")
+    raw = tmp_path / spec["raw_dir"]
+    (raw / "sample/100BT").mkdir(parents=True)
+    pq.write_table(pa.table({"text": ["a b", "c d"], "id": ["<u1>", "<u2>"]}), raw / "sample/100BT/000_00000.parquet")
+    source = raw / p7.TEXT_LANCE_SOURCE / "fineweb_edu.lance"
+    lance.write_dataset(pa.table({"text": ["a b", "c d", "e f", "g h"]}), str(source), max_rows_per_file=1)
+    assert p7.build_text(root=tmp_path, limit_rows=2)["source"] == "parquet"          # shards cover the limit
+    record = p7.build_text(root=tmp_path, limit_rows=3, batch_rows=1)
+    assert record["source"] == "lance" and record["rows"] == 3
+    assert record["lance_prefix_check"] == {"parquet_shard": "sample/100BT/000_00000.parquet", "rows": 2,
+                                            "rows_compared": 2, "match": True}
+    rows = lance.dataset(str(tmp_path / spec["output"]["lance"])).to_table().to_pylist()
+    assert [(r["text"], r["source_doc_id"], r["fineweb_id"]) for r in rows] == [("a b", 0, None), ("c d", 1, None), ("e f", 2, None)]
+    assert p7.check("text", root=tmp_path)["ok"]
+    import shutil
+    shutil.rmtree(source)
+    lance.write_dataset(pa.table({"text": ["c d", "a b", "e f"], "id": ["<u2>", "<u1>", "<u3>"]}), str(source))
+    record = p7.build_text(root=tmp_path, limit_rows=3)
+    assert record["lance_prefix_check"]["match"] is False and record["shards"][0]["id_column"] == "id"

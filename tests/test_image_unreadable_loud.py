@@ -1,4 +1,4 @@
-"""图像坏输入 loud fail(不静默丢)+ file_manifest 相对路径两引擎同源解析(设计裁定 2026-08-05 裁定)。
+"""图像坏输入 loud fail(不静默丢)+ file_manifest 相对路径两引擎同源解析。
 
 根因:manifest 存别机绝对路径 → 本机文件不存在 → 旧 `except: return False` 静默丢 → 整批滤空、
 "0 行成功"误当正常。修:①图读不到/解不出/文件缺 → **raise(loud fail)**,只有读到但越界才 False;

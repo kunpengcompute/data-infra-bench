@@ -1,4 +1,4 @@
-"""离线向量索引扩展链(B5,设计裁定 2026-07-29):build → persist → reopen → Top-K → readback。
+"""离线向量索引扩展链(B5):build → persist → reopen → Top-K → readback。
 
 **离线扩展链,不进 11 Core/14 基线,不接在线服务,不改 PDF Core 主链**(设计 边界)。
 基于 Lance 7.0.0 实测 API(不预设索引类型):create_index(IVF_PQ)持久化进 dataset;
@@ -12,7 +12,7 @@ from __future__ import annotations
 import math
 from typing import Any, Sequence
 
-# Lance 7.0.0 实测(设计裁定 2026-07-29):IVF_PQ 少于 256 行直接失败;IVF_FLAT 在 1/8/64 行都能建/重开/检索。
+# Lance 7.0.0 实测:IVF_PQ 少于 256 行直接失败;IVF_FLAT 在 1/8/64 行都能建/重开/检索。
 # 故默认 auto:小表 IVF_FLAT、大表 IVF_PQ;显式 IVF_PQ 但行数不足 → loud-fail,不悄悄降级。
 _IVF_PQ_MIN_ROWS = 256
 
@@ -60,8 +60,8 @@ def build_vector_index(lance_uri: str, column: str, *, index_type: str = "auto",
 
     column 须是 fixed_size_list<float>[dim](如 PDF 的 embedding[384]),否则 loud-fail。
     index_type='auto':小表 IVF_FLAT、大表(>=256)IVF_PQ;num_sub_vectors 仅 IVF_PQ 用。
-    metric 默认 **cosine**(与 CLI 及 MiniLM 归一化向量一致,设计裁定 2026-07-29;可显式 l2)。
-    参数硬校验(设计裁定 2026-07-29):1<=num_partitions<=rows;PQ 时 1<=num_sub_vectors<=dim 且整除;
+    metric 默认 **cosine**(与 CLI 及 MiniLM 归一化向量一致,可显式 l2)。
+    参数硬校验:1<=num_partitions<=rows;PQ 时 1<=num_sub_vectors<=dim 且整除;
     非 PQ 传 num_sub_vectors 直接报错(不悄悄忽略)。
     """
     import lance
@@ -79,7 +79,7 @@ def build_vector_index(lance_uri: str, column: str, *, index_type: str = "auto",
     kwargs: dict[str, Any] = {"index_type": resolved, "metric": metric,
                               "num_partitions": npart, "replace": replace}
     nsub: int | None = None
-    if resolved == "IVF_PQ":   # num_sub_vectors 只对 PQ 有意义(设计裁定 2026-07-29)
+    if resolved == "IVF_PQ":   # num_sub_vectors 只对 PQ 有意义
         nsub = int(num_sub_vectors) if num_sub_vectors else _derive_num_sub_vectors(dim)
         if not (1 <= nsub <= dim) or dim % nsub != 0:
             raise ValueError(f"num_sub_vectors={nsub} 越界或不整除(须 1<=n<=dim={dim} 且 dim%n==0)")
@@ -129,7 +129,7 @@ def index_partitions(lance_uri: str, name: str | None = None) -> int | None:
 
 def validate_search(lance_uri: str, column: str, query: Sequence[float], k: int,
                     *, nprobes: int | None = None, expected_dim: int | None = None) -> None:
-    """检索前校验(设计裁定 2026-07-29 点4):向量列 fixed-size、维度匹配、1<=k<=rows、nprobes<=分区数。"""
+    """检索前校验:向量列 fixed-size、维度匹配、1<=k<=rows、nprobes<=分区数。"""
     import lance
     ds = lance.dataset(lance_uri)
     rows = int(ds.count_rows())

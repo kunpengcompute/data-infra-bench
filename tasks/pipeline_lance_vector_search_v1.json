@@ -12,6 +12,10 @@
     "source": {"kind": "fbin", "rowmap": "configs/vector/cohere_v3_fbin_rowmap.json"},
     "_source_note": "存储机上的 Cohere v3 为 base.fbin + query.fbin（HF 版本 ade45fb5 按仓库路径排序、原行序只读 emb，前 2 亿行 + 其后 1000 行，首尾相接视为一个行序列）；语种按对照表还原，_id 读 ids/ 附带文件（scripts/data/fetch_cohere_v3_ids.py）。--source-dir 指向含 base.fbin、query.fbin、download_state.json、ids/ 的目录。分层取样按 fbin 内各语种实际行数占比（用户 2026-11-26 定用 fbin）"
   },
+  "pipeline": [
+    {"dj_ops": "lance_vector_index_build", "category": "stage", "notes": "建索引（build_tier，build_repeats 次独立构建）"},
+    {"dj_ops": "lance_vector_search", "category": "stage", "notes": "检索：nprobes 扫描、召回、端到端与过滤核对（tiers）"}
+  ],
   "num_partitions": null,
   "_num_partitions_note": "由 Pilot 确定后固定写入，各版本一致；未固定时 run 拒绝执行",
   "tiers": [

@@ -1,4 +1,4 @@
-"""D4 scale freeze 纯逻辑 + 度量核心（设计裁定 2026-07-03 D4 框架第一阶段）。
+"""D4 scale freeze 纯逻辑 + 度量核心（D4 框架第一阶段）。
 
 职责：把一份 scale 输入**度量**成 freeze sidecar（files/bytes/sha256 rollup/rows/
 partition/source/version），并做**阈值评估**与**跨机 parity 比对**。全部为可单测的纯逻辑

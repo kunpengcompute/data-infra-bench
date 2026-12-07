@@ -110,11 +110,11 @@ def test_fingerprint_explicit_mismatch_fails():
     assert any("fingerprint" in e for e in check_golden(_contract(), obs))
 
 
-# ---------------- P-3 C1 派生代表帧 derived_frame（集合守恒 + 6 类负向） ----------------
+# ---------------- 派生代表帧 derived_frame（集合守恒 + 6 类负向） ----------------
 
 _FRAME_FIELDS = [pa.field(n, pa.large_string()) for n in
                  ("frame_id", "parent_id", "source_pts", "sampling_fingerprint")] + \
-                [pa.field("jpeg_bytes", pa.large_binary())]   # payload 须二进制(设计裁定 2026-07-30)
+                [pa.field("jpeg_bytes", pa.large_binary())]   # payload 须二进制
 _FAIL_FIELDS = [pa.field(n, pa.large_string()) for n in
                 ("segment_id", "failure_code", "sampling_fingerprint")]
 _DF_SPEC = {
@@ -196,7 +196,7 @@ def test_derived_frame_neg_broken_parent_link():
 
 
 def test_derived_frame_neg_no_success_frame():
-    # 整批抽帧失败:全落 failures、0 成功帧 → 守恒仍成立,但 require_success_frame 拦下(设计裁定 2026-07-30)
+    # 整批抽帧失败:全落 failures、0 成功帧 → 守恒仍成立,但 require_success_frame 拦下
     _, errs = _df_observed(["s0", "s1"], [], ["s0", "s1"])
     assert any("无任何成功帧" in e for e in errs)
 
