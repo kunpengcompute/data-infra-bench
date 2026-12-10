@@ -7,7 +7,7 @@ parity/engine_best/legacy 不校验（可含 stub/近似）。未登记算子 lo
 
 用法::
     python scripts/validation/check_op_sources.py            # 校验 configs 里全部 core
-    python scripts/validation/check_op_sources.py --task tasks/audio_asr_prep_canonical.json  # 单条
+    python scripts/validation/check_op_sources.py --task tasks/audio_asr_prep_canonical_v1.json  # 单条
 """
 from __future__ import annotations
 
@@ -45,8 +45,8 @@ def main() -> int:
     for name in core:
         tp = _REPO_ROOT / "tasks" / f"{name}.json"
         if not tp.exists():
-            print(f"[check-op-sources] ⚠️ task 缺失: {name}.json（跳过）")
-            continue
+            print(f"[check-op-sources] task 缺失: {name}.json")
+            return 3
         checked += 1
         stubs = find_stub_ops(_pipeline_ops(tp))
         status = "OK" if not stubs else f"STUB: {stubs}"

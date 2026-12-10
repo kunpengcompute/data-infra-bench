@@ -9,13 +9,13 @@
   report      → <out>/report.md、summary.json
 
 示例（本地主机冒烟）：
-  PY=/root/miniconda3/envs/xcand311/bin/python
+  PY=python3
   $PY scripts/pipelines/run_lance_vector_bench.py prepare --task tasks/pipeline_lance_vector_search_smoke.json \\
       --source-dir <分片根目录> --work-dir <工作目录>
   $PY scripts/pipelines/run_lance_vector_bench.py conditions --task ... --work-dir ...
   $PY scripts/pipelines/run_lance_vector_bench.py truth --task ... --work-dir ...
   $PY scripts/pipelines/run_lance_vector_bench.py run --task ... --work-dir ... --machine devbox \\
-      --python DEV=$PY --dev --out <结果目录>
+      --python V0=/path/to/v0/bin/python --out <结果目录>
   $PY scripts/pipelines/run_lance_vector_bench.py report --out <结果目录>
 """
 from __future__ import annotations
@@ -55,7 +55,7 @@ def _matrix(cfg: dict, task: dict) -> dict:
 
 
 def opt_candidate_profile(cfg: dict, task: dict, identity: dict) -> tuple[dict, dict]:
-    """Opt-in V0/OPT profile; preserve the historical default config and strict gates."""
+    """Opt-in V0/OPT profile; keep the public V0 configuration and its validation intact."""
     import copy
     import re
 
@@ -299,13 +299,14 @@ def main(argv: list[str] | None = None) -> int:
     a = ap.parse_args(argv)
     cfg = _load(CONFIG)
     task = _load(Path(a.task)) if getattr(a, "task", None) else {}
-    if getattr(a, "baseline_only", False):
-        if a.opt_build:
+    if a.cmd == "run":
+        if a.baseline_only and a.opt_build:
             ap.error("--baseline-only and --opt-build are mutually exclusive")
-        cfg["builds"] = {"V0": cfg["builds"]["V0"]}
-        for machine in cfg["machines"].values():
-            machine["builds"] = ["V0"]
-        task["machine_builds"] = {machine: ["V0"] for machine in cfg["machines"]}
+        if not a.opt_build:
+            if len(a.python) != 1 or not a.python[0].startswith("V0="):
+                ap.error("baseline requires one --python V0=PATH; use --opt-build for a comparison")
+            task.setdefault("matrix", {})["pca_dimensions"] = []
+            task["machine_builds"] = {name: ["V0"] for name in {*cfg["machines"], *task.get("machine_builds", {})}}
     if getattr(a, "opt_build", None):
         cfg, task = opt_candidate_profile(cfg, task, _load(a.opt_build))
         task["opt_identity_sha256"] = _sha(a.opt_build)

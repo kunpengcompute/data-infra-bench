@@ -117,8 +117,6 @@ def workflow_command(config, args, tables, workflow_result):
             "--sample-count", str(config["sample_count"]), "--sample-seed", str(config["sample_seed"]),
             "--worker-tensor-size", config["worker_tensor_size"], "--rounds", str(config["rounds"]),
             "--warmup", str(config["warmup"]),
-            "--media-python", str(Path(args.media_python).resolve()),
-            "--media-fork-root", str(Path(args.media_fork_root).resolve()),
             "--ray-num-cpus", str(resources["ray_num_cpus"]),
             "--ingest-partitions", str(resources["ingest_partitions"]),
             "--partitions", str(resources["partitions"]), "--udf-concurrency", str(resources["udf_concurrency"]),
@@ -135,8 +133,8 @@ def workflow_command(config, args, tables, workflow_result):
             argv += ["--fb-media-build-stamp", str(Path(args.fb_media_build_stamp).resolve())]
     if resources["executor"] == "ray":
         argv += ["--use-ray", "--ray-build"]
-    for key in ("media_engine_path", "media_importer"):
-        if getattr(args, key):
+    for key in ("media_python", "media_fork_root", "media_engine_path", "media_importer", "media_tools_dir"):
+        if getattr(args, key, None):
             argv += ["--" + key.replace("_", "-"), str(Path(getattr(args, key)).resolve())]
     return argv
 
@@ -159,13 +157,14 @@ def main(argv=None):
     metadata = parser.add_mutually_exclusive_group()
     metadata.add_argument("--metadata-dir", help="raw metadata JSON directory; otherwise detect the unique nuScenes version")
     metadata.add_argument("--tables-dir", help="explicitly reuse preconverted Lance metadata (not rosbag or video output)")
-    parser.add_argument("--media-python", required=True)
-    parser.add_argument("--media-fork-root", required=True)
+    parser.add_argument("--media-python", help="Opt into the engine comparison together with --media-fork-root")
+    parser.add_argument("--media-fork-root")
     parser.add_argument("--official", help="colleague B1 official.py; required for rgb24, optional until the gray B1 is registered")
     parser.add_argument("--fb-media-engine-path", help="FB engine .so (same fork commit and host, patched FFmpeg)")
     parser.add_argument("--fb-media-build-stamp", help="build stamp of the FB engine (default: next to the .so)")
     parser.add_argument("--media-engine-path")
     parser.add_argument("--media-importer")
+    parser.add_argument("--media-tools-dir")
     parser.add_argument("--out-dir", type=Path, required=True)
     parser.add_argument("--tier")
     parser.add_argument("--executor", choices=("ray", "local"))
@@ -186,6 +185,12 @@ def main(argv=None):
     pipeline_id = VIDEO_PROFILES[config["video_profile"]][1]
     if config["video_profile"] == "rgb24" and not args.official:
         parser.error("--official is required for the rgb24 line")
+    if bool(args.media_python) != bool(args.media_fork_root):
+        parser.error("--media-python and --media-fork-root must be supplied together")
+    if not args.media_python and any((args.media_tools_dir, args.media_importer, args.media_engine_path, args.fb_media_engine_path)):
+        parser.error("engine options require --media-python and --media-fork-root")
+    if not args.media_python and not args.official:
+        parser.error("standalone B1 requires --official")
     if args.fb_media_build_stamp and not args.fb_media_engine_path:
         parser.error("--fb-media-build-stamp needs --fb-media-engine-path")
     out = args.out_dir.resolve()
@@ -251,7 +256,7 @@ def main(argv=None):
             result["formal_blockers"].append("local_debug_only")
         if rc != 0 or workflow.get("status") != "ok":
             raise ValueError(f"workflow failed: {workflow.get('failure_reasons')}")
-        want_routes = {"e", "b1c"} | ({"e_fb"} if args.fb_media_engine_path else set())
+        want_routes = {"b1c"} | ({"e"} if args.media_python else set()) | ({"e_fb"} if args.fb_media_engine_path else set())
         if set(workflow.get("main_routes", [])) != want_routes or not workflow.get("same_requests_all_routes"):
             raise ValueError("B1/engine routes or shared frozen request evidence missing")
         result["status"] = "ok"

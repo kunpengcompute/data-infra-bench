@@ -109,7 +109,7 @@ def test_audio_segmentation_is_declared_in_v1_and_cli_spec_must_agree():
     assert fanout.__name__ == "daft_audio_fanout"
     with pytest.raises(ValueError, match="不一致"):
         bind_audio_pipeline(task["pipeline"], cli_spec={"strategy": "fixed_interval_ms", "interval_ms": 500})
-    old = json.loads((ROOT / "tasks/audio_asr_prep_canonical.json").read_text())   # v0：切分未声明
+    old = {"pipeline": [step for step in task["pipeline"] if step["dj_ops"] != "audio_segment_mapper"]}
     report = bind_audio_pipeline(old["pipeline"])[0].report()
     assert report["consistent"] is False and report["implicit"][0]["dj_ops"] == "audio_segment_mapper"
 
@@ -117,7 +117,9 @@ def test_audio_segmentation_is_declared_in_v1_and_cli_spec_must_agree():
 def test_video_v1_declares_duration_filter_where_it_runs():
     from runner.two_layer_video_segments import bind_video_pipeline, partition_video_segment_pipeline
     for name, consistent in (("video_scene_split_etl_v1", True), ("video_scene_split_etl", False)):
-        pipeline = json.loads((ROOT / f"tasks/{name}.json").read_text())["pipeline"]
+        pipeline = json.loads((ROOT / "tasks/video_scene_split_etl_v1.json").read_text())["pipeline"]
+        if not consistent:
+            pipeline[2], pipeline[3] = pipeline[3], pipeline[2]
         stages = partition_video_segment_pipeline(pipeline)
         ledger, scene, duration, frame = bind_video_pipeline(pipeline, stages)
         report = ledger.report()

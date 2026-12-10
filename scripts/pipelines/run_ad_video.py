@@ -62,12 +62,19 @@ def _prepare_media(args, frozen: dict, out: Path, env: dict[str, str]) -> Path |
     media_dir.mkdir(parents=True, exist_ok=True)
     fork = Path(args.media_fork_root)
     from registry import resolve_impl
-    argv = [resolve_impl("ad_video_media_reference_import", "ad_stage")[0], "--frames-uri", frozen["frames_uri"],
+    import_step = Path(resolve_impl("ad_video_media_reference_import", "ad_stage")[0])
+    tool_dir = Path(getattr(args, "media_tools_dir", None) or (_REPO_ROOT / import_step.parent))
+    importer_script = tool_dir / import_step.name
+    record_script = tool_dir / "capture_ad_video_media_build_record.py"
+    for script in (importer_script, record_script):
+        if not script.is_file():
+            raise FileNotFoundError(f"engine comparison needs {script}; supply --media-tools-dir with the matching tools")
+    argv = [str(importer_script.resolve()), "--frames-uri", frozen["frames_uri"],
             "--streams-uri", frozen["streams_uri"], "--out-dir", str(media_dir), "--fork-root", str(fork),
             "--importer", args.media_importer or str(fork / IMPORTER)]
     if not _run("媒体表", argv, out / "media_ref.log", env, python=args.media_python):
         return None
-    argv = ["scripts/data/capture_ad_video_media_build_record.py", "--fork-root", str(fork),
+    argv = [str(record_script.resolve()), "--fork-root", str(fork),
             "--engine-path", args.media_engine_path or str(fork / ENGINE_LIB), "--out", str(media_dir / MEDIA_RECORD)]
     if not _run("构建记录", argv, out / "media_build_record.log", env, python=args.media_python):
         return None

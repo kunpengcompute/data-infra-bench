@@ -40,6 +40,27 @@ def test_every_active_entry_has_explicit_shared_resources_and_dry_run_is_side_ef
     assert plan["host_at_launch"]["mem_gb"] > 0
 
 
+@pytest.mark.parametrize("kind", ["text", "image"])
+@pytest.mark.parametrize("mode", ["native", "udf"])
+def test_public_operator_mode_reaches_the_task_profile(kind, mode, tmp_path, capsys):
+    assert P.main([kind, "--operator-mode", mode, "--dry-run", "--out-dir", str(tmp_path)]) == 0
+    command = json.loads(capsys.readouterr().out)["command"]
+    profile = json.loads(command[command.index("--cluster_profile") + 1])
+    assert profile["operator_mode"] == mode and profile["use_ray"]
+
+
+def test_b1_only_and_devbox_vector_have_public_launch_paths(tmp_path, capsys):
+    assert P.main(["ads", "--nusc-root", "raw", "--official", "official.py",
+                   "--dry-run", "--out-dir", str(tmp_path)]) == 0
+    command = json.loads(capsys.readouterr().out)["command"]
+    assert "--official" in command and "--media-python" not in command
+    assert P.main(["vector", "--machine", "devbox", "--profile", "smoke", "--ray-num-cpus", "4",
+                   "--vector-task", "tasks/pipeline_lance_vector_search_smoke.json",
+                   "--work-dir", "prepared", "--dry-run", "--out-dir", str(tmp_path)]) == 0
+    command = json.loads(capsys.readouterr().out)["command"]
+    assert command[command.index("--machine") + 1] == "devbox" and "--baseline-only" in command
+
+
 def test_typical_budget_rejects_conflicts_and_native_vector_overallocation(tmp_path):
     with pytest.raises(ValueError, match="typical"):
         P.execution_budget("cross_arch", 1)
@@ -92,11 +113,12 @@ def test_native_vector_baseline_and_opt_identity_do_not_reenable_old_variants(tm
     assert set(config["builds"]) == {"V0"}
     assert all(machine["builds"] == ["V0"] for machine in config["machines"].values())
     assert all(labels == ["V0"] for labels in task["machine_builds"].values())
+    assert task["machine_builds"]["devbox"] == ["V0"]
     with pytest.raises(SystemExit) as exc:
         V.main([*args, "--baseline-only", "--opt-build", "not-read.json"])
     assert exc.value.code == 2 and seen == []
     assert V.main(args) == 0
-    assert set(seen[0][0]["builds"]) == {"V0", "V1", "V2"}  # historical invocation stays compatible
+    assert set(seen[0][0]["builds"]) == {"V0"}
 
 
 def test_native_steps_cannot_widen_the_cpu_affinity_beyond_the_ray_job(monkeypatch):

@@ -143,6 +143,26 @@ def validate_ingest_for_tier(ingest: Mapping[str, Any], tier: str) -> None:
         raise ValueError("入湖 bag_rollup_sha256 与当前配置冻结值不一致或尚未冻结，拒绝复用")
 
 
+def validate_current_b1_ingest(ingest: Mapping[str, Any], tier: str, manifest_path: Path) -> None:
+    """Bind a functional B1 run to its freshly ingested bag when no published rollup exists."""
+    if ingest.get("formal"):
+        return validate_ingest_for_tier(ingest, tier)
+    scope = ingest["scope"]
+    verify = ingest["bag_verify"]
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    counts = ingest["gates"]["gates"]["conservation"]
+    if (ingest.get("status") != "ok" or scope["tier"] != tier
+            or Path(ingest["bag_manifest"]).resolve() != manifest_path.resolve()
+            or manifest["names_sha256"] != scope["scene_names_sha256"]
+            or not manifest["bag_rollup_sha256"]
+            or manifest["bag_rollup_sha256"] != ingest["fingerprints"]["bag_rollup_sha256"]
+            or scope["freeze_state"] != "unfrozen" or verify["frozen_rollup_sha256"] is not None
+            or verify["mode"] != "sha" or not verify["verified"]
+            or not ingest["gates"]["all_ok"] or counts["failures"] != 0 or counts["frames"] < 1
+            or not ingest.get("frozen_output")):
+        raise ValueError("fresh B1 input failed bag identity, ingest quality or frame conservation checks")
+
+
 def bag_freeze_matches(ingest: Mapping[str, Any]) -> bool:
     scope = ingest.get("scope") or {}
     tier, profile = scope.get("tier"), scope.get("video_profile", "rgb24")

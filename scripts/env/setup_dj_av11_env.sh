@@ -123,4 +123,4 @@ PY
 echo ""
 echo "OK:DJ-av11 env = $DST(py$PY_VER / av11 / DJ1.5.2 / 其余版本与 $SRC 一致)"
 echo "验:export VOLC_DE_BENCH_ROOT=$VOLC_DE_BENCH_ROOT; conda activate $DST"
-echo "   python runner/run_perf_suite.py --task tasks/video_clip_etl.json --engine datajuicer_native --out_dir /tmp/djv --cluster_profile '{\"dj_np\":4}' 2>&1 | tail -6   # 应 out>0"
+echo "   python -m runner.run_perf_suite --help"

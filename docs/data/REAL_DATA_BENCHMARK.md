@@ -25,7 +25,6 @@ PY="$(bash scripts/env/resolve_py.sh)"
 | `text_corpus_s0` | 下列派生 fixture 的源 | §2.2 |
 | `text_corpus_dedup_s0` | `text_corpus_minhash_dedup` | §2.3 |
 | `text_neardup_s0` | `pipeline_text_fineweb_minhash_lsh` | [../ops/EXTENDED_PIPELINES.md](../ops/EXTENDED_PIPELINES.md) §3 |
-| `pipeline_b/documents.parquet` | `pipeline_text_minhash_lsh_dedup` | §2.4 |
 | `text_smoke_min` | `text_anti_join_test` 与结构冒烟 | §8 |
 
 ### 2.1 FineWeb-Edu
@@ -57,12 +56,6 @@ $PY scripts/data/build_real_text_dataset.py --source "$VOLC_DE_BENCH_ROOT/raw/c4
 $PY scripts/data/build_dedup_fixture.py --source "$VOLC_DE_BENCH_ROOT/fixtures/text_corpus_s0.lance" \
   --out "$VOLC_DE_BENCH_ROOT/fixtures/text_corpus_dedup_s0.lance"
 $PY scripts/data/build_input_fingerprint_sidecar.py --input "$VOLC_DE_BENCH_ROOT/fixtures/text_corpus_dedup_s0.lance"
-```
-
-### 2.4 Pipeline B 输入
-
-```bash
-$PY scripts/data/build_pipeline_b_fixture.py --source fixtures/text_fineweb_edu_s0.lance --output-dir fixtures/pipeline_b
 ```
 
 ## 3. 图像
@@ -144,18 +137,9 @@ KINDS="image audio video" LIMIT=50 bash scripts/data/materialize_media_manifests
 
 OCR 需要 `poppler-utils` 与 `tesseract`；依赖检查：`bash scripts/data/setup_real_pdf.sh`。
 
-## 7. 自动驾驶（nuScenes）
+## 7. 自动驾驶
 
-设置 `VOLC_NUSC_ROOT` 后执行（下载与解压见 [DATASET_SOURCING.md](DATASET_SOURCING.md) §3.3）：
-
-| 产物 | 命令 | 使用的 pipeline |
-|---|---|---|
-| `fixtures/nusc_index.lance` | `$PY scripts/data/build_nusc_index_lance.py --nusc-root "$VOLC_NUSC_ROOT"` | `pipeline_ad_nuscenes_min`、`pipeline_ad_nuscenes_deep` |
-| `fixtures/media/ad_manifest.jsonl` | `$PY scripts/data/build_ad_manifest.py --nusc-root "$VOLC_NUSC_ROOT" --n 500` | 同上 |
-| `fixtures/nusc_tables/<version>/` | `$PY scripts/data/build_nusc_tables_lance.py --nusc-root "$VOLC_NUSC_ROOT"` | `pipeline_ad_hardcase_nuscenes`、AD 视频两条 pipeline |
-| `fixtures/ad_video/<tier>/` | 见 [../ops/EXTENDED_PIPELINES.md](../ops/EXTENDED_PIPELINES.md) §2.2 | AD 视频两条 pipeline |
-
-`build_ad_manifest.py` 产出的每行都须对齐到真实传感器文件（`index_status=indexed`）；未对齐的行表示 nuScenes 文件不完整。
+准备带有六路相机图像、sweeps 和元数据的 nuScenes 目录。统一入口执行编码与入湖，再运行取帧窗口。[数据准备](PRIMARY7_DATASETS.md)及[B1 运行命令](../ops/NATIVE_EXECUTION.md#七条用例的社区入口)。
 
 ## 8. 冒烟 fixture
 

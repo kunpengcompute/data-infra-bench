@@ -317,7 +317,7 @@ def test_manifest_entry_copies_filter_execution():
 
 
 def _golden(tmp_path, entry, *extra):
-    pid = "pipeline_text_fineweb_full_min"
+    pid = "pipeline_text_fineweb_minhash_lsh_v1"
     rj = tmp_path / "r.json"
     rj.write_text(json.dumps({pid: entry}), encoding="utf-8")
     r = subprocess.run([sys.executable, "scripts/validation/check_golden_acceptance.py",

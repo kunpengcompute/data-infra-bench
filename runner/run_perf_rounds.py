@@ -8,7 +8,7 @@
 
 用法（正式采数；两机同参；建议外层套 numactl 绑单 NUMA 节点）：
     numactl --cpunodebind=0 --membind=0 \
-    python3 runner/run_perf_rounds.py --task tasks/pipeline_text_fineweb_full_min.json \
+    python3 runner/run_perf_rounds.py --task tasks/pipeline_text_fineweb_minhash_lsh_v1.json \
         --engine daft_ray --out_dir $ROOT/outputs/perf/$(uname -m) \
         --cluster_profile '{"ray_num_cpus":4,"dj_np":4}' --rounds 3 --warmup 1
 

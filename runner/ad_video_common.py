@@ -91,7 +91,7 @@ def load_video_tier(cfg_path: str | Path, tier: str, version: str = "v1.0-trainv
             raise ValueError(f"{cfg_path} 分档 {tier} 的 scene 清单与 names_sha256 不符（被改动？）")
         names_sha = t["names_sha256"]
     else:
-        from runner.ad_hardcase import load_tier
+        from runner.nusc_scope import load_tier
         src = cfg_path.parent / Path(cfg["scene_source"]).name
         ht = load_tier(src, version, t["from_scene_tier"])
         names, names_sha = ht["names"], ht["names_sha256"]

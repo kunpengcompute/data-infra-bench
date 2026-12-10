@@ -11,7 +11,7 @@ import json
 from pathlib import Path
 
 _REPO = Path(__file__).resolve().parents[1]
-_PID = "pipeline_pdf_full_min"
+_PID = "pipeline_pdf_full_min_v1"
 _TASK = json.loads((_REPO / "tasks" / f"{_PID}.json").read_text())
 _GOLDEN = json.loads((_REPO / "configs" / "golden_acceptance.json").read_text())["pipelines"][_PID]
 

@@ -59,7 +59,6 @@ declare -a cands=()
 while IFS= read -r p; do [[ -n "$p" ]] && cands+=("$p"); done < <(
   ls -d /*/anaconda3/envs/*/bin/python \
         /*/miniconda3/envs/*/bin/python \
-        /root/miniconda3/envs/*/bin/python \
         /opt/*/envs/*/bin/python 2>/dev/null | sort -u)
 cands+=("$(command -v python 2>/dev/null || true)" "$(command -v python3 2>/dev/null || true)")
 

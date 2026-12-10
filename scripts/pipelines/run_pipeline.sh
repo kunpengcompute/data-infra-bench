@@ -5,8 +5,8 @@ set -uo pipefail
 #
 # Usage:
 #   export VOLC_DE_BENCH_ROOT=$VOLC_DE_BENCH_ROOT
-#   TASK=pipeline_text_fineweb_full_min PROFILE_NAME=smoke bash scripts/pipelines/run_pipeline.sh
-#   TASK=audio_asr_prep ENGINES="daft_ray datajuicer_native" ROUNDS=1 bash scripts/pipelines/run_pipeline.sh
+#   TASK=pipeline_text_fineweb_minhash_lsh_v1 PROFILE_NAME=smoke bash scripts/pipelines/run_pipeline.sh
+#   TASK=pipeline_image_full_min_v2 ENGINES="daft_ray" ROUNDS=1 bash scripts/pipelines/run_pipeline.sh
 #
 # Env overrides:
 #   TASK / ENGINES / PROFILE_NAME / ROUNDS / OUT_ROOT / DAFT_PY / DJ_PY / FAIR_PROFILE

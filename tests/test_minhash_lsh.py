@@ -14,8 +14,7 @@ import pytest
 from runner.minhash_lsh import MinHashLSHParams
 
 ROOT = Path(__file__).parents[1]
-NEW_TASK = ROOT / "tasks" / "pipeline_text_fineweb_minhash_lsh.json"
-TXT1_TASK = ROOT / "tasks" / "pipeline_text_fineweb_full_min.json"
+NEW_TASK = ROOT / "tasks" / "pipeline_text_fineweb_minhash_lsh_v1.json"
 
 
 def _ops(path: Path) -> list[str]:
@@ -45,14 +44,11 @@ def test_unsupported_or_inconsistent_params_fail_loudly(params, match):
         MinHashLSHParams.from_dj_params(params)
 
 
-def test_new_pipeline_only_swaps_dedup_and_adds_lance_sink():
-    new, txt1 = _ops(NEW_TASK), _ops(TXT1_TASK)
-    assert "document_deduplicator" in txt1, "TXT-1 itself must keep exact dedup"
-    expected = [("document_minhash_deduplicator" if op == "document_deduplicator" else op) for op in txt1]
-    assert new == expected + ["write_lance"]
+def test_public_pipeline_uses_minhash_and_writes_curated_rows():
     task = json.loads(NEW_TASK.read_text(encoding="utf-8"))
-    # 冻结近重复 fixture + 冻结源文档 ID；清洗走 DJ 官方算子，与 DJ 侧同一套
-    assert task["input"]["fixture_id"] == "text_neardup_s0"
+    steps = _ops(NEW_TASK)
+    assert steps.count("document_minhash_deduplicator") == 1
+    assert "document_deduplicator" not in steps and steps[-1] == "write_lance"
     assert task["input"]["id_field"] == "source_doc_id"
     assert task["engine_overrides"]["official_text_ops"] is True
     step = next(s for s in task["pipeline"] if s["dj_ops"] == "document_minhash_deduplicator")

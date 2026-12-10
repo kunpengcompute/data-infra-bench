@@ -131,8 +131,8 @@ def test_enforce_refuses_and_debug_override_is_recorded_unverified(tmp_path, roo
     assert enforce_for_task({"input": {}}, root=root) is None
 
 
-def test_repo_record_for_the_new_pipeline_is_declared_and_refuses_unfrozen_or_foreign_data(tmp_path, root):
-    task = json.loads((ROOT / "tasks/pipeline_text_fineweb_minhash_lsh.json").read_text())
+def test_shipped_fixture_record_refuses_unfrozen_or_foreign_data(tmp_path, root):
+    task = {"input": {"bundle_freeze": "configs/fixture_freeze/text_neardup_s0.json"}}
     assert task["input"]["bundle_freeze"] == "configs/fixture_freeze/text_neardup_s0.json"
     record = load_record(task["input"]["bundle_freeze"])
     assert set(record["files"]) >= {"lance", "jsonl_mirror", "manifest", "expected", "fingerprint_sidecar"}

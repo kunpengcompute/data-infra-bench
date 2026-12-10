@@ -381,22 +381,6 @@ OPERATOR_CATALOG: dict[str, OperatorMeta] = {
         similarity_tier="stub",
         resource_shape=("cpu", "io"),
     ),
-    "ad_sensor_align_mapper": OperatorMeta(
-        dj_ops="ad_sensor_align_mapper",
-        las_name="nuScenes 多传感器对齐（最小 stub）",
-        category="mapper",
-        similarity=0,
-        similarity_tier="stub",
-        resource_shape=("cpu", "io"),
-    ),
-    "ad_index_mapper": OperatorMeta(
-        dj_ops="ad_index_mapper",
-        las_name="nuScenes 索引/分片（最小 stub）",
-        category="mapper",
-        similarity=0,
-        similarity_tier="stub",
-        resource_shape=("cpu", "io"),
-    ),
     # ── 去重 (全局 barrier；DJ 有原生 Deduplicator) ──
     "document_deduplicator": OperatorMeta(
         dj_ops="document_deduplicator",
@@ -453,17 +437,7 @@ OPERATOR_CATALOG: dict[str, OperatorMeta] = {
         resource_shape=("cpu", "io"),
         barrier="anti_join",
     ),
-    # AD 样本索引对齐：left-join 列式 nuScenes 索引表 → 组装 ad_index_json。
-    # 替代 ad_sensor_align_mapper 的逐行 7GB dict 查（反扩展修复）。Daft only。
-    "ad_index_lookup_join": OperatorMeta(
-        dj_ops="ad_index_lookup_join",
-        las_name="样本索引对齐（left-join 列式 nuScenes 索引）",
-        category="join",
-        similarity=100,
-        similarity_tier="等价",
-        resource_shape=("cpu", "io"),
-        barrier="ad_index_lookup_join",
-    ),
+
 }
 
 # PDF 三个抽取算子早已是真实现（pdfplumber / tesseract），元数据描述随之更正。
@@ -574,9 +548,6 @@ _BUSINESS_META: dict[str, tuple[str, tuple[str, ...]]] = {
     "pdf_ocr_mapper": ("pdf_ocr", ("ocr", "io")),
     "pdf_table_extract_mapper": ("pdf_table", ("table_extract", "io")),
     # ad
-    "ad_index_mapper": ("ad_index", ("index_build", "io")),
-    "ad_sensor_align_mapper": ("ad_align", ("sensor_align", "io")),
-    "ad_index_lookup_join": ("ad_join", ("index_lookup", "join_shuffle", "io")),
     # audio 切分
     "audio_segment_mapper": ("audio_segment", ("ffmpeg_spawn", "segment_slice")),
     # ad video 构建 / 入湖 / 视频处理
@@ -622,9 +593,6 @@ def _PDF_REAL_REGISTRY():
     return PDF_REAL_MAPPER_REGISTRY
 
 
-def _AD_REAL_REGISTRY():
-    from ops.ad_ops import AD_REAL_MAPPER_REGISTRY
-    return AD_REAL_MAPPER_REGISTRY
 
 
 def _real_op_active(dj_ops: str, env_var: str) -> bool:
@@ -757,8 +725,6 @@ def resolve_mapper_fn(
     # env `VOLC_REAL_{PDF,AD}_OPS=0` 强制占位（smoke 逃生口）、`=1` 强制真（覆盖 policy）。
     if dj_ops in _PDF_REAL_REGISTRY() and _real_op_active(dj_ops, "VOLC_REAL_PDF_OPS"):
         return _bind_params(_PDF_REAL_REGISTRY()[dj_ops], params)
-    if dj_ops in _AD_REAL_REGISTRY() and _real_op_active(dj_ops, "VOLC_REAL_AD_OPS"):
-        return _bind_params(_AD_REAL_REGISTRY()[dj_ops], params)
     if dj_ops not in _ALL_MAPPER_REGISTRY:
         raise KeyError(f"Unknown mapper dj_ops: {dj_ops}. Known: {sorted(_ALL_MAPPER_REGISTRY)}")
     base = _ALL_MAPPER_REGISTRY[dj_ops]
@@ -837,8 +803,6 @@ def _dj_ops_from_op_id(op_id: str) -> str:
         "pdf_parse": "pdf_parse_mapper",
         "pdf_ocr": "pdf_ocr_mapper",
         "pdf_table_extract": "pdf_table_extract_mapper",
-        "ad_sensor_align": "ad_sensor_align_mapper",
-        "ad_index": "ad_index_mapper",
     }
     if name.endswith("_mapper") or name.endswith("_filter"):
         return name

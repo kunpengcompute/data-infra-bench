@@ -95,7 +95,7 @@ def _write_jsonl_mirror(rows: list[dict[str, Any]], out_lance: str) -> str:
     """写 DJ baseline 读的 JSONL mirror。两引擎同源：Daft 读 .lance、DataJuicer 读 .jsonl。
 
     命名必须是 `<fixture_id>.jsonl`——对齐 build_lance_fixture.py 的**文本** fixture 约定，
-    也是 tasks/text_corpus_minhash_dedup.json 里 input.jsonl_mirror 显式写死的名字。
+    也是 tasks/pipeline_text_fineweb_minhash_lsh_v1.json 里 input.jsonl_mirror 显式写死的名字。
     ⚠️ 不要写成 `.mirror.jsonl`：那是 canonical **媒体**表的 sibling 约定。input_loader 里
     显式 jsonl_mirror 优先于 sibling 推导，名字对不上直接 FileNotFoundError。
     """

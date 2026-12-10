@@ -3,7 +3,7 @@
 
 Examples:
   python3 scripts/ops/perf_lock_check.py --profile fair_e2e \
-    --task tasks/pipeline_text_fineweb_full_min.json \
+    --task tasks/pipeline_text_fineweb_minhash_lsh_v1.json \
     --engine daft_ray \
     --cluster_profile '{"ray_num_cpus":4,"dj_np":4,"materialize_policy":"end","timing_tier":"p0"}'
 

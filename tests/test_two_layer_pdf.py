@@ -196,8 +196,8 @@ def _contract():
     import pathlib
     g = json.loads(pathlib.Path("configs/golden_acceptance.json").read_text())
     c = dict(g.get("defaults") or {})
-    c.update(g["pipelines"]["pipeline_pdf_full_min"])
-    c["pipeline_id"] = "pipeline_pdf_full_min"
+    c.update(g["pipelines"]["pipeline_pdf_full_min_v1"])
+    c["pipeline_id"] = "pipeline_pdf_full_min_v1"
     return c
 
 

@@ -373,7 +373,7 @@ def test_case_table_lists_one_ads_business_without_claiming_formal_acceptance():
     task = json.loads((ROOT / "tasks/pipeline_ad_video.json").read_text(encoding="utf-8"))
     assert task["status"]["state"] == "experimental" and task["status"]["formal_matrix"] is False
     formal = json.loads((ROOT / "configs/pipelines/formal_pipelines.json").read_text())
-    assert "pipeline_ad_video" not in formal["groups"]["target_14"]["tasks"]
+    assert formal["groups"]["primary7"]["tasks"].count("pipeline_ad_video") == 1
     ns = {"s": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
     with ZipFile(ROOT / "docs/ops/BENCHMARK_CASE_TABLE.xlsx") as workbook:
         assert workbook.testzip() is None
@@ -950,3 +950,28 @@ def test_b1c_flags_wrong_frame_instead_of_accepting_neighbour(e2e, tmp_path, mon
                               requests=reqs, official_path=B1_OFFICIAL, exec_config=ExecConfig(worker_tensor_size="40x24"),
                               fps=12)
     assert rep["status"] == "failed" and rep["results"]["failed_by_code"] == {m.FAIL_WRONG_FRAME: len(reqs)}
+
+
+def test_fresh_b1_accepts_only_its_own_verified_ingest(tmp_path):
+    import json
+    from runner.ad_video_chain import validate_current_b1_ingest
+
+    manifest = tmp_path / "bag_manifest.json"
+    manifest.write_text(json.dumps({"bag_rollup_sha256": "bag", "names_sha256": "scenes"}))
+    receipt = {
+        "status": "ok", "formal": False, "bag_manifest": str(manifest),
+        "scope": {"tier": "s0", "scene_names_sha256": "scenes", "freeze_state": "unfrozen"},
+        "bag_verify": {"mode": "sha", "verified": True, "frozen_rollup_sha256": None},
+        "fingerprints": {"bag_rollup_sha256": "bag"},
+        "gates": {"all_ok": True, "gates": {"conservation": {"failures": 0, "frames": 18}}},
+        "frozen_output": {"streams_version": 1},
+    }
+    validate_current_b1_ingest(receipt, "s0", manifest)
+    assert receipt["formal"] is False
+    receipt["fingerprints"]["bag_rollup_sha256"] = "other"
+    with pytest.raises(ValueError):
+        validate_current_b1_ingest(receipt, "s0", manifest)
+    receipt["fingerprints"]["bag_rollup_sha256"] = "bag"
+    receipt["gates"]["gates"]["conservation"]["failures"] = 1
+    with pytest.raises(ValueError):
+        validate_current_b1_ingest(receipt, "s0", manifest)

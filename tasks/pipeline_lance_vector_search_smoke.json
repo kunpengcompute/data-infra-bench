@@ -47,10 +47,7 @@
   },
   "machine_builds": {
     "devbox": [
-      "V0",
-      "V1",
-      "V2",
-      "DEV"
+      "V0"
     ]
   },
   "tiers": [
@@ -64,5 +61,5 @@
   "build_timeout_s": 1800,
   "query_timeout_s": 3600,
   "truth_block_rows": 16384,
-  "_machine_builds_note": "本地主机（鲲鹏 920，无 SVE）：V0/V1 可走严格模式；V2 严格模式应被拒，只能 --dev 回退到 NEON；DEV 为现有 pylance 8.0.1"
+  "_machine_builds_note": "默认只运行公开 V0；--opt-build 显式启用第二个版本。"
 }

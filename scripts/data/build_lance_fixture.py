@@ -9,7 +9,7 @@
 用法::
 
     python scripts/data/build_lance_fixture.py \\
-        --task tasks/pipeline_text_fineweb_full_min.json
+        --task tasks/pipeline_text_fineweb_minhash_lsh_v1.json
 
 输出（相对 $DE_BENCH/fixtures/）::
 

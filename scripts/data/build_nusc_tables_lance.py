@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """把 nuScenes 原生 metadata（JSON 数组）**原样**转成每表一份 Lance（AD hardcase pipeline 的冻结输入）。
 
-只做格式转换，不做任何业务逻辑（展平/关联/过滤全在 runner/ad_hardcase.py 的 Daft 计划里计时执行）。
+只做格式转换，不做任何业务逻辑（展平/关联/过滤全在 历史难例流程 的 Daft 计划里计时执行）。
 列按 nuScenes 官方 schema 显式声明（list<float64> 的 translation/rotation/size 等），多余键丢弃。
 
 产物：<out>/<version>/<table>.lance + <out>/<version>/_manifest.json
@@ -176,7 +176,7 @@ def main() -> int:
     ap.add_argument("--map-dir", default=None, help="map-expansion JSON 目录（默认 <nusc-root>/maps/expansion）")
     args = ap.parse_args()
 
-    from ops.ad_ops import _resolve_nusc_root
+    from runner.nusc_scope import _resolve_nusc_root
     from paths import resolve_data_path
 
     root = _resolve_nusc_root(args.nusc_root)

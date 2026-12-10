@@ -208,7 +208,7 @@ def encode_jobs(jobs, workers, *, use_ray=False, ray_num_cpus=None):
 
 def build(tables_dir: Path, nusc_root: Path, tier_name: str, out_root: Path, workers: int,
           tiers_cfg: Path = TIERS_CFG, *, use_ray=False, ray_num_cpus=None, video_profile: str = "rgb24") -> dict:
-    from runner.ad_hardcase import resolve_scene_tokens
+    from runner.nusc_scope import resolve_scene_tokens
     tier = load_video_tier(tiers_cfg, tier_name, tables_dir.name, profile=video_profile)
     enc, cams = tier["encoder"], tier["cameras"]
     scene_tokens = resolve_scene_tokens(tables_dir, tier["names"])
@@ -291,7 +291,7 @@ def main() -> int:
     ap.add_argument("--freeze-existing", action="store_true",
                     help="不重新生成：按已有 bag_manifest 逐文件复核 sha 后冻结 rollup（冻结的就是磁盘上这批 bag）")
     args = ap.parse_args()
-    from ops.ad_ops import _resolve_nusc_root
+    from runner.nusc_scope import _resolve_nusc_root
     from paths import resolve_data_path
     tables_dir = Path(resolve_data_path(args.tables_dir))
     nusc_root = Path(_resolve_nusc_root(args.nusc_root))

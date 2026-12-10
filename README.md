@@ -12,150 +12,17 @@ be compared.
 
 ---
 
-## Why
+公开入口的文本、图像支持按算子切换 UDF 与 Daft 原生实现。自动驾驶视频可以单独运行 B1，向量检索默认使用开源 Lance V0。依赖、启动命令及结果字段见[社区入口说明](docs/ops/NATIVE_EXECUTION.md#七条用例的社区入口)。
 
-Training data for large models has moved from text to image, audio, video and
-sensor data. Processing it exercises operators, scheduling, storage, codecs and
-model invocation together — none of which a traditional SQL benchmark such as
-TPC-H covers. This benchmark provides a shared, explainable yardstick:
+## Run a case
 
-- **Runnable** — real business pipelines, executed end to end. Media pipelines
-  perform real `ffmpeg` physical segmentation and produce real derived
-  artifacts, not metadata-only placeholders.
-- **Comparable** — same-source inputs with fingerprint parity, pinned
-  environments and a performance lock, so two runs differ only in what is under
-  test.
-- **Verifiable** — every formal pipeline has a golden contract; a run counts only
-  when its artifacts pass it.
-- **Explainable** — end-to-end cost is attributed down to the business stage and
-  the individual operator.
+Install the [environment](docs/ops/INSTALL_DEPLOY.md) and prepare the [inputs](docs/data/PRIMARY7_DATASETS.md). The [case table](docs/ops/BENCHMARK_CASE_TABLE.md) lists text deduplication, image curation, ASR audio preparation, video segmentation, PDF vectorization, multi-camera video sampling and vector search. Smoke runs check the pipeline using small inputs. Use the same input and resource profile for performance comparisons.
 
-## Current implementation updates
+```bash
+python scripts/pipelines/run_primary_pipeline.py --help
+```
 
-- Select available Daft expressions or UDFs with `operator_mode=native/udf`, with optional per-operator overrides. Official-library UDFs can coexist with native expressions.
-- Materialize actual output columns before reporting rows. Results include row counts, column statistics and bounded previews; approximate comparisons report differences without requiring identical row counts.
-- MinHash component propagation stays on the active Ray runner by default. A local subprocess is an explicit diagnostic option.
-- New opt-in candidates cover DJ-aligned text cleaning/chunking, observable audio preparation, source-timeline video splitting, document-batched PDF processing and independently configured Lance optimization builds.
-
-See [execution and comparison](docs/ops/NATIVE_EXECUTION.md) and [candidate commands](docs/ops/CORE_CANDIDATES.md). These are functional implementations; representative target-scale performance is reported only after running the selected workload.
-
-## Engines
-
-| Engine id | What it is |
-|---|---|
-| `daft_ray` | Daft + Ray + Lance — the target execution path |
-| `datajuicer_native` | Data-Juicer `DefaultExecutor` — the comparison baseline |
-
-## Pipeline catalogue
-
-The active business selection is `configs/pipelines/primary_review.json`.
-There are exactly seven active cases. Historical classification and run groups
-remain available for compatibility, not as the current business list.
-
-| Case | Pipeline | Modality | Comparison |
-|---|---|---|---|
-| BM-TXT-02 | `pipeline_text_fineweb_minhash_lsh` | text | Daft and DJ; different hash families |
-| BM-IMG-01 | `pipeline_image_full_min` | image curation | Same-version Daft baseline; model placeholders remain explicit |
-| BM-AUD-01 | `audio_asr_prep_canonical` | ASR preparation | Daft preparation and physical slicing, no ASR inference |
-| BM-VID-01 | `video_scene_split_etl` | long-video splitting | Daft, FFmpeg and PyAV |
-| BM-PDF-01 | `pipeline_pdf_full_min` | PDF parsing and vectors | Six-table deep entry, no complete DJ comparator |
-| BM-AD-05 | `pipeline_ad_video` | AD video | One pipeline: construction, rosbag ingestion and video processing; external engine/B1 integration required |
-| BM-VEC-01 | `pipeline_lance_vector_search` | vector search | Native Lance V0 or explicitly identified V0/OPT |
-
-The [case table](docs/ops/BENCHMARK_CASE_TABLE.md) and its
-[Excel version](docs/ops/BENCHMARK_CASE_TABLE.xlsx) describe entry points,
-resource policy and data readiness. `scripts/pipelines/run_primary_pipeline.py`
-dispatches these seven cases. Ray budgets, partitions and worker settings are
-recorded and checked; active selection is not formal performance acceptance.
-The video ingest and GOP dataloader scripts are internal stages of one business
-pipeline, not two additional active cases. Optional media-engine tools are not
-distributed here; that route requires a reviewed external integration.
-
-Legacy task files and fixed team baselines remain available. Historical groups
-in `configs/pipelines/formal_pipelines.json` do not silently migrate those runs.
-
-## Repository layout
-
-| Path | Contents |
-|---|---|
-| `ops/` | Operator implementations: text, image, audio, video, PDF, vector, AD |
-| `runner/` | Input loading, Daft/Ray pipeline construction, Data-Juicer bridge, two-layer runners, golden acceptance |
-| `tasks/` | Benchmark task definitions (JSON) |
-| `configs/` | Pipeline classification, golden contracts, performance locks, parallelism policy, fixture freezes |
-| `scripts/` | Dataset preparation, pipeline entry points, validation gates, capture and reporting |
-| `schemas/` | Result JSON schema |
-| `tests/` | Unit tests |
-| `deploy/` | Environment pins and requirements |
-| `docs/` | Installation, user manual, cross-architecture guide, data preparation |
-
-## Quick start
-
-1. Install the two environments — [docs/ops/INSTALL_DEPLOY.md](docs/ops/INSTALL_DEPLOY.md).
-   `xarch` carries the Daft/Ray/Lance path; `xdj` carries the Data-Juicer
-   baseline, isolated because its media operators need a different PyAV version.
-2. Prepare the data root — [docs/data/REAL_DATA_BENCHMARK.md](docs/data/REAL_DATA_BENCHMARK.md).
-   All data paths resolve from one environment variable:
-
-   ```bash
-   export VOLC_DE_BENCH_ROOT=/path/to/data_root     # raw/, fixtures/, bench-results/
-   ```
-
-3. Static checks:
-
-   ```bash
-   python3 scripts/validation/check_op_sources.py        # no stubs in core pipelines
-   python3 scripts/validation/check_golden_acceptance.py # golden contracts are well formed
-   python3 -m pytest tests/ -q
-   ```
-
-4. Inspect the current launch plan, then run a small TXT-02 workload:
-
-   ```bash
-   python scripts/pipelines/run_primary_pipeline.py text --profile smoke --ray-num-cpus 4 --out-dir output/text --dry-run
-   python scripts/pipelines/run_primary_pipeline.py text --profile smoke --ray-num-cpus 4 --out-dir output/text
-   ```
-
-## Reading a result
-
-| Question | Where the answer lives |
-|---|---|
-| Did the run finish without crashing? | `status` |
-| Are the produced artifacts correct? | the golden acceptance result |
-| Are the timings usable? | `perf_lock.status` |
-
-`status=ok` means only that nothing crashed. A run whose artifacts fail golden
-is a failed run.
-
-| Profile | Guarantee |
-|---|---|
-| `smoke` | the pipeline executes; never quoted as a performance result |
-| `fair_e2e` | thread, cache and lifecycle discipline on both engines |
-| `arch_fair` | cross-architecture discipline |
-| `engine_best` | single-engine tuning; not part of the fairness table |
-| `attribution` | per-operator / per-stage cost attribution with pinned BLAS threads |
-| `scale` | formal measurement; requires the scale-freeze gates in `configs/scale_freeze.json` |
-
-## Scope
-
-- The target is **CPU data engineering**, not the optimisation of one isolated
-  operator.
-- GPU/NPU and large-model steps are out of scope. Where a pipeline declares
-  them they run as deterministic mocks and are excluded from CPU results.
-- Datasets are public and are not redistributed here. Their licences apply; see
-  [docs/data/DATASET_SOURCING.md](docs/data/DATASET_SOURCING.md).
-
-## Documentation
-
-| Topic | Document |
-|---|---|
-| Installation and dependencies | [docs/ops/INSTALL_DEPLOY.md](docs/ops/INSTALL_DEPLOY.md) |
-| Running the benchmark | [docs/ops/USER_MANUAL.md](docs/ops/USER_MANUAL.md) |
-| Extended pipelines (AD, near-duplicate text) | [docs/ops/EXTENDED_PIPELINES.md](docs/ops/EXTENDED_PIPELINES.md) |
-| Cross-architecture runs | [docs/ops/CROSS_ARCH_BENCHMARK.md](docs/ops/CROSS_ARCH_BENCHMARK.md) |
-| Comparison matrix | [docs/ops/BENCHMARK_COMPARISON_MATRIX.md](docs/ops/BENCHMARK_COMPARISON_MATRIX.md) |
-| Dataset sources | [docs/data/DATASET_SOURCING.md](docs/data/DATASET_SOURCING.md) |
-| Building fixtures | [docs/data/REAL_DATA_BENCHMARK.md](docs/data/REAL_DATA_BENCHMARK.md) |
-| Terminology | [docs/GLOSSARY.md](docs/GLOSSARY.md) |
+See the [execution guide](docs/ops/NATIVE_EXECUTION.md) for native/UDF selection, standalone B1 and the public V0 vector workload. The [documentation index](docs/README.md) links the remaining guides.
 
 ## License
 

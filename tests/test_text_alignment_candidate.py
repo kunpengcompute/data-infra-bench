@@ -48,8 +48,8 @@ def test_real_dj_chunk_expansion_and_native_switch_match():
 
 def test_existing_text_tasks_are_not_upgraded_by_candidate():
     root = Path(__file__).resolve().parents[1]
-    task = json.loads((root / "tasks/pipeline_text_fineweb_minhash_lsh.json").read_text())
-    assert task["task_id"].endswith("@v0")
+    task = json.loads((root / "tasks/pipeline_text_fineweb_minhash_lsh_v1.json").read_text())
+    assert task["task_id"].endswith("@v1")
     params = next(s["params"] for s in task["pipeline"] if s["dj_ops"] == "document_minhash_deduplicator")
     assert (params["num_permutations"], params["num_bands"]) == (64, 8)
 

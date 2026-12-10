@@ -2,8 +2,8 @@
 """导出可执行 Benchmark Spec(C2)。
 
   # 单条 pipeline
-  python scripts/pipelines/export_benchmark_spec.py --pipeline-id video_scene_split_etl --out spec.json
-  # 全部 14 条 + 汇总
+  python scripts/pipelines/export_benchmark_spec.py --pipeline-id video_scene_split_etl_v1 --out spec.json
+  # 全部 七条 + 汇总
   python scripts/pipelines/export_benchmark_spec.py --all --out benchmark_spec_all.json
 
 输出稳定(键排序、算子按 task 顺序)、可 diff。未知算子/缺元数据/层级无法解析 → 非零退出。
@@ -23,7 +23,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="导出可执行 Benchmark Spec(C2)")
     g = ap.add_mutually_exclusive_group(required=True)
     g.add_argument("--pipeline-id", help="单条 pipeline")
-    g.add_argument("--all", action="store_true", help="全部 14 条 + 汇总")
+    g.add_argument("--all", action="store_true", help="全部 七条 + 汇总")
     ap.add_argument("--out", default=None, help="输出 JSON 路径(不给则打印到 stdout)")
     ap.add_argument("--timings-json", default=None,
                     help="单条:含 operator_timings 的运行 metrics JSON,按 order+dj_ops 回挂执行算子耗时")

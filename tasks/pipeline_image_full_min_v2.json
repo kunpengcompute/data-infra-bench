@@ -94,7 +94,6 @@
   },
   "expected": {
     "output_rows_lte_input_rows": true,
-    "notes": "aesthetics/similarity/CLIP are mock.v1 placeholders (not real inference); CLIP output is fixed_size_list<float>[512]; output columns clip_embedding + sample_id.",
-    "previous_version": "tasks/pipeline_image_full_min_v1.json (v1, LAION manifest)"
+    "notes": "aesthetics/similarity/CLIP are mock.v1 placeholders (not real inference); CLIP output is fixed_size_list<float>[512]; output columns clip_embedding + sample_id."
   }
 }

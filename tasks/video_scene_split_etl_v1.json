@@ -75,7 +75,6 @@
   },
   "expected": {
     "output_rows_lte_input_rows": true,
-    "notes": "Daft explode, video_aesthetics_filter, and video_captioning_from_vlm_mapper remain GPU/runner follow-ups.",
-    "previous_version": "tasks/video_scene_split_etl.json (v0)"
+    "notes": "Daft explode, video_aesthetics_filter, and video_captioning_from_vlm_mapper remain GPU/runner follow-ups."
   }
 }

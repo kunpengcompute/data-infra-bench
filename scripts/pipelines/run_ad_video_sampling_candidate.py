@@ -65,9 +65,10 @@ def main() -> int:
     ap.add_argument("--reuse-ingest", default=None, help="已有入湖 --result-json；给出则跳过构建与入湖")
     ap.add_argument("--sample-count", type=int, required=True, help="要采的 rt10 批数（每批 18 个目标）")
     ap.add_argument("--sample-seed", type=int, default=20261112)
-    ap.add_argument("--media-python", required=True)
-    ap.add_argument("--media-fork-root", required=True)
+    ap.add_argument("--media-python")
+    ap.add_argument("--media-fork-root")
     ap.add_argument("--media-engine-path", default=None)
+    ap.add_argument("--media-tools-dir", help="Directory containing the two optional engine preparation scripts")
     ap.add_argument("--media-importer", default=None)
     ap.add_argument("--official", default=None,
                     help="维护者 B1 official.py（按该输出格式登记的 SHA256 校验）；rgb24 必填，gray12le 版登记前可不给")
@@ -104,7 +105,14 @@ def main() -> int:
     env = dict(os.environ)
     env.pop("VOLC_UDF_CONCURRENCY", None)
     env.pop("VOLC_UDF_USE_PROCESS", None)
-    env_e = {**env, "LD_LIBRARY_PATH": str(Path(args.media_python).parent.parent / "lib")}
+    with_engine = bool(args.media_python and args.media_fork_root)
+    if bool(args.media_python) != bool(args.media_fork_root):
+        ap.error("--media-python and --media-fork-root must be supplied together")
+    if not with_engine and (not args.official or args.fb_media_engine_path or args.media_engine_path or args.media_importer or args.media_tools_dir):
+        ap.error("B1-only requires --official and accepts no engine options")
+    env_e = env.copy()
+    if with_engine:
+        env_e["LD_LIBRARY_PATH"] = str(Path(args.media_python).parent.parent / "lib")
     env_e.pop("LANCE_FFMPEG_OUTPUT_PIXEL_FORMAT", None)
     if args.video_profile != "rgb24":
         # 引擎输出格式是部署期变量：Ray worker 继承本进程环境；取帧 preflight 核对它与入湖格式一致
@@ -153,11 +161,14 @@ def main() -> int:
         ledger.waive(lambda s: s.get("route") in ("build", "ingest"), "复用已有入湖结果（--reuse-ingest）")
     if not args.build_nusc_root:
         ledger.waive(lambda s: s.get("route") == "build", "使用已有 bag，未跑构建段")
-    from runner.ad_video_chain import validate_ingest_for_tier
+    from runner.ad_video_chain import validate_current_b1_ingest, validate_ingest_for_tier
     from runner.ad_video_gop_dataloader import load_ingest_result
     ingest = load_ingest_result(ingest_result)
     try:
-        validate_ingest_for_tier(ingest, args.tier)
+        if not with_engine and not args.reuse_ingest and args.bag_root:
+            validate_current_b1_ingest(ingest, args.tier, Path(args.bag_root) / args.tier / "bag_manifest.json")
+        else:
+            validate_ingest_for_tier(ingest, args.tier)
     except ValueError as exc:
         ap.error(str(exc))
     frozen = ingest["frozen_output"]
@@ -175,13 +186,17 @@ def main() -> int:
     req_file = plan["requests_file"]
 
     # ---- 媒体表（单独计时）----
-    t0 = time.perf_counter()
-    args.reuse_media = None
-    ledger.resolve("ad_video_media_reference_import", "ad_stage", route="e")
-    media_dir = _prepare_media(args, frozen, out, env_e)
-    prep["media_prep_s"] = round(time.perf_counter() - t0, 3)
-    if media_dir is None:
-        return 1
+    if with_engine:
+        t0 = time.perf_counter()
+        args.reuse_media = None
+        ledger.resolve("ad_video_media_reference_import", "ad_stage", route="e")
+        media_dir = _prepare_media(args, frozen, out, env_e)
+        prep["media_prep_s"] = round(time.perf_counter() - t0, 3)
+        if media_dir is None:
+            return 1
+
+    else:
+        ledger.waive(lambda step: step.get("route") == "e", "public B1-only run")
 
     def dataloader(name: str, paths: str, python: str | None, route_env: dict, extra: list[str],
                    route: str) -> Path | None:
@@ -197,11 +212,13 @@ def main() -> int:
         ledger.absorb(_load(result, "pipeline_ad_video_gop_dataloader").get("operator_execution"), route=route)
         return result
 
-    record = media_dir / MEDIA_RECORD
-    engine = args.media_engine_path or json.loads(record.read_text(encoding="utf-8"))["engine_path"]
-    e_res = dataloader("rt10_engine", "e", args.media_python, env_e,
-                       ["--media-uri", str(media_dir / MEDIA_TABLE), "--media-engine-path", engine,
-                        "--media-build-record", str(record)], "e")
+    e_res = None
+    if with_engine:
+        record = media_dir / MEDIA_RECORD
+        engine = args.media_engine_path or json.loads(record.read_text(encoding="utf-8"))["engine_path"]
+        e_res = dataloader("rt10_engine", "e", args.media_python, env_e,
+                           ["--media-uri", str(media_dir / MEDIA_TABLE), "--media-engine-path", engine,
+                            "--media-build-record", str(record)], "e")
     fb_res = None
     if args.fb_media_engine_path:
         # FB：同一媒体表、同一请求、同一宿主，只换引擎 .so（构建记录单独冻结，preflight 照样逐项核对）
@@ -233,7 +250,7 @@ def main() -> int:
 
     routes: dict[str, dict] = {}
     video: dict[str, dict | None] = {}
-    engine_runs = [("e", e_res)] + ([("e_fb", fb_res)] if args.fb_media_engine_path else [])
+    engine_runs = ([("e", e_res)] if with_engine else []) + ([("e_fb", fb_res)] if args.fb_media_engine_path else [])
     for name, res in engine_runs:
         if res is None:
             reasons.append(f"engine_route_{name}_failed_to_run")
@@ -298,7 +315,7 @@ def main() -> int:
         "formal_note": "rt10 随机 clip × 10 Hz 时间格是按用户工作解释实现的候选采样，配置待维护者核对；"
                        "b1c 容器适配未获批准。功能通过不等于正式验收，也不经过 pipeline_ad_video 的 16 个门",
         "tier": args.tier, "video_profile": args.video_profile, "sampling": plan, "same_requests_all_routes": same_requests, "request_rollups": rollups,
-        "routes": routes, "main_routes": ["e"] + (["e_fb"] if args.fb_media_engine_path else []) + ["b1c"],
+        "routes": routes, "main_routes": (["e"] if with_engine else []) + (["e_fb"] if args.fb_media_engine_path else []) + ["b1c"],
         "route_labels": {"b1c": "基线 B1（维护者 Lance + PyAV seek）", "e": "B（引擎，原版 FFmpeg）",
                          "e_fb": "FB（同一引擎，打七补丁的 FFmpeg）"}, "diagnostic_routes": ["b2"] if b2_res is not None else [],
         "build": build, "operator_execution": operator_execution,

@@ -45,15 +45,17 @@ def _formal_pipeline_meta() -> dict[str, dict]:
         doc = json.loads(FORMAL_PIPELINES.read_text(encoding="utf-8"))
     except Exception:
         return {}
-    return {
-        name: meta
-        for name, meta in (doc.get("pipelines") or {}).items()
-        if isinstance(meta, dict)
-    }
+    meta_by_key = {}
+    for name, meta in doc.get("pipelines", {}).items():
+        meta_by_key[name] = meta
+        if meta.get("task_id"):
+            meta_by_key[meta["task_id"]] = meta
+    return meta_by_key
 
 
 def _pipeline_meta(task: str | None) -> dict:
-    return _formal_pipeline_meta().get(_task_base(task), {})
+    entries = _formal_pipeline_meta()
+    return entries.get(task, entries.get(_task_base(task), {}))
 
 
 def _pipeline_status(task: str | None) -> str:

@@ -1,5 +1,5 @@
 {
- "_note": "AD hardcase 正式范围（runner/ad_hardcase.load_tier 只认这里）。由 scripts/data/gen_ad_hardcase_scene_tiers.py 从 devkit 官方 split 生成，勿手改 scene_names；sensor_rollup_sha256 = freeze_ad_hardcase_sensors.py 冻结的范围内 12 路关键帧文件 rollup，camera_sweeps_rollup_sha256 = 同一脚本冻结的范围内相机 sweeps 文件 rollup（J 全帧用），非空时每次运行强制一致。",
+ "_note": "固定场景名称来自 nuScenes devkit 官方划分。保留场景顺序及各档输入的指纹。",
  "source": "nuscenes-devkit==1.2.0 nuscenes.utils.splits",
  "selection": {
   "all": "train+val (850)",

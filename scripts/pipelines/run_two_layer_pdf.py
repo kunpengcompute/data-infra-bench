@@ -120,7 +120,7 @@ def main() -> int:
         Path(args.result_json).parent.mkdir(parents=True, exist_ok=True)
         # golden CLI 消费 {pipeline_id: run_result}
         Path(args.result_json).write_text(
-            json.dumps({"pipeline_pdf_full_min": metrics["run_result"]}, ensure_ascii=False, indent=2),
+            json.dumps({task_path.stem if args.task else "pipeline_pdf_full_min_v1": metrics["run_result"]}, ensure_ascii=False, indent=2),
             encoding="utf-8")
     if args.metrics_json:
         Path(args.metrics_json).parent.mkdir(parents=True, exist_ok=True)
@@ -136,6 +136,9 @@ def main() -> int:
           f"failures: {metrics['failure_breakdown']}")
     for t, uri in metrics["lance_outputs"].items():
         print(f"[two-layer-pdf]   {t} -> {uri}")
+    if not metrics["n_chunks"] and metrics["failure_breakdown"].get("embedding_failed", 0):
+        print("PDF embedding produced zero chunks. Check the embedding model and pdf_failures output.", file=sys.stderr)
+        return 1
     return 0
 
 

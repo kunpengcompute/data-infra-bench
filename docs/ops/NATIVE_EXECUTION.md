@@ -24,7 +24,7 @@
 例：
 
 ```bash
-TASK=pipeline_text_fineweb_full_min ENGINES=daft_ray PROFILE_NAME=smoke \
+TASK=pipeline_text_fineweb_minhash_lsh_v1 ENGINES=daft_ray PROFILE_NAME=smoke \
 FAIR_PROFILE='{"use_ray":true,"operator_mode":"native","official_text_ops":true,"output_sample_limit":16}' \
 bash scripts/pipelines/run_pipeline.sh
 ```
@@ -53,3 +53,57 @@ python scripts/validation/validate_native_execution.py --out /new/output/directo
 ```
 
 该脚本做真实2CPU Ray功能验证：count-only是否剪枝、修复后mapper执行／样本输出、两种原生模式、图像大小接线和MinHash默认传播。不是性能测试。
+
+### 七条用例的社区入口
+
+在仓库根运行。准备数据时按用例表生成 Lance 输入，并将 `VOLC_DE_BENCH_ROOT` 设到含 `fixtures/` 的目录。通用文本、图像入口按算子选择实现，运行结果中的 `operator_execution` 给出实际绑定和回退。两个模式使用同一份输入。归档第一轮的结果表后再测另一模式，避免任务指定的业务输出路径重用。文本 UDF 会使用 KenLM、SentencePiece 和语言识别模型；先按安装说明准备模型，把 DATA_JUICER_MODELS_CACHE 指向含 en.arpa.bin、en.sp.model、lid.176.bin 的目录。
+
+```bash
+python scripts/pipelines/run_primary_pipeline.py text --profile smoke --operator-mode udf --out-dir run/text-udf
+python scripts/pipelines/run_primary_pipeline.py text --profile smoke --operator-mode native --out-dir run/text-native
+```
+
+图像把 `text` 换成 `image`。专用音视频、PDF、自动驾驶和向量入口执行各自 task 声明的处理链。PDF 需预置任务指定的嵌入模型。以 all-MiniLM-L6-v2 为例，将模型目录放在数据根的 models/ 下，运行后核对 n_chunks、document_status_breakdown 和 pdf_failures。Daft 的 Ray runner 设置与算子实现选择相互独立。
+
+自动驾驶 RGB24 基线需要 nuScenes、附带 libx265 的 FFmpeg、公开 Lance、PyAV、Daft/Ray 及 rosbags。B1 Python 源文件固定到维护者提交，入口会核对版本。已有对应文件可直接传给 `--official`。
+
+```bash
+git init -q b1-source
+git -C b1-source fetch --depth=1 --no-tags --filter=blob:none \
+  https://gitcode.com/m0_61709840/lance_lxy.git 502fe16d9303edb1fbd342947512d1d9ee4a1d01
+git -C b1-source show FETCH_HEAD:review/media-performance/scripts/common/official.py > official.py
+python scripts/pipelines/run_primary_pipeline.py ads --profile smoke \
+  --nusc-root "$NUSCENES_ROOT" --official "$PWD/official.py" \
+  --tier s0 --sample-count 1 --out-dir run/ads-b1
+```
+
+查看 `run/ads-b1/ads/result.json` 内的 `timing.video_processing.b1c` 和 `workflow.routes.b1c.results`，分别核对视频处理窗口和逐目标像素。引擎对照须另备匹配的媒体宿主、引擎和媒体准备工具，并显式传入 `--media-python`、`--media-fork-root` 和 `--media-tools-dir`。该目录须含与宿主版本配套的 `build_ad_video_media_reference.py` 和 `capture_ad_video_media_build_record.py`。
+
+向量 `run` 默认选 V0。先按任务的固定输入准备 Lance、条件和真值，随后用 `--python V0=/path/to/python` 运行。需要增加优化版本时，再给 `--opt-build identity.json --python OPT=/path/to/opt/python`。正式任务的分区数须先由 Pilot 确定；fbin 数据的行号映射及同序 ID 均须保留。
+
+以下命令在 Bash 中运行。示例使用项目 Python 环境准备数据和真值，索引构建与检索使用单独构建的 V0 环境。工作目录需位于支持文件页缓存测量的本地文件系统，当前账号须有运行所选资源档的权限。
+
+```bash
+set -e
+vector_root="$PWD/run/vector-smoke"
+mkdir -p "$vector_root/source"
+bash scripts/env/build_lance_variant.sh V0 "$vector_root/venv-V0"
+
+cohere_url=https://huggingface.co/datasets/CohereLabs/wikipedia-2023-11-embed-multilingual-v3
+revision=ade45fb52bd549f5e8c065636fe4160a43c2af36
+for lang in gn lez mai kv pcd zh-classical; do
+  mkdir -p "$vector_root/source/$lang"
+  curl -fLsS --retry 2 "$cohere_url/resolve/$revision/$lang/0000.parquet" \
+    -o "$vector_root/source/$lang/0000.parquet"
+done
+
+entry=scripts/pipelines/run_lance_vector_bench.py
+args=(--task tasks/pipeline_lance_vector_search_smoke.json --work-dir "$vector_root/work")
+python "$entry" prepare "${args[@]}" --source-dir "$vector_root/source"
+python "$entry" conditions "${args[@]}"
+python "$entry" truth "${args[@]}"
+python "$entry" run "${args[@]}" --machine devbox --python "V0=$vector_root/venv-V0/bin/python" --out "$vector_root/out"
+python "$entry" report --out "$vector_root/out"
+```
+
+已有固定版本 V0 环境时可以直接向 `--python` 提供它的解释器。结果目录中的 `failures.json` 记录执行失败步骤，`report.md` 按实际查询格展示召回及资源校验结果。Pilot 和正式输入改用各自 task 声明的 fbin、行映射与同序 ID。

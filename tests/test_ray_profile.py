@@ -160,7 +160,7 @@ def test_perf_suite_applies_cross_arch_and_cli_still_wins(monkeypatch):
     _cross_arch(monkeypatch)
     monkeypatch.delenv("VOLC_UDF_CONCURRENCY", raising=False)
     monkeypatch.delenv("VOLC_UDF_USE_PROCESS", raising=False)
-    task = json.loads((REPO / "tasks" / "pipeline_text_fineweb_full_min.json").read_text(encoding="utf-8"))
+    task = json.loads((REPO / "tasks" / "pipeline_text_fineweb_minhash_lsh_v1.json").read_text(encoding="utf-8"))
     profile = suite._cluster_profile(task, None)
     assert profile["ray_num_cpus"] == 168 and "into_partitions" not in profile
     assert suite._cluster_profile(task, {"into_partitions": 7})["into_partitions"] == 7
@@ -168,15 +168,14 @@ def test_perf_suite_applies_cross_arch_and_cli_still_wins(monkeypatch):
     assert (got["mapper_pools"], got["concurrency"], got["use_process"]) == (8, 21, True)
     assert os.environ["VOLC_UDF_CONCURRENCY"] == "21"
     os.environ.pop("VOLC_UDF_CONCURRENCY"); os.environ.pop("VOLC_UDF_USE_PROCESS")
-    # 图像：download、blur、去重 key、CLIP 占位（v0 输出字符串，是普通 mapper）默认列入 VOLC_PROCESS_UDF_OPS，
-    # 按分区子进程执行、不开 actor 池，档位不再设 actor 并发；名单清空时回到旧的 4 个池。
-    image = json.loads((REPO / "tasks" / "pipeline_image_full_min.json").read_text(encoding="utf-8"))
+    # v2 输出定长向量；关闭分区子进程后，三个可并发池共享 168 核。
+    image = json.loads((REPO / "tasks" / "pipeline_image_full_min_v2.json").read_text(encoding="utf-8"))
     monkeypatch.delenv("VOLC_PROCESS_UDF_OPS", raising=False)
     assert suite._apply_profile_udf_concurrency(image) is None
     assert "VOLC_UDF_CONCURRENCY" not in os.environ
     monkeypatch.setenv("VOLC_PROCESS_UDF_OPS", "")
     got = suite._apply_profile_udf_concurrency(image)
-    assert (got["mapper_pools"], got["concurrency"], got["use_process"]) == (4, 3, True)   # 168 // 4 = 42, capped by 3 rows
+    assert (got["mapper_pools"], got["concurrency"], got["use_process"]) == (3, 56, True)
     os.environ.pop("VOLC_UDF_CONCURRENCY"); os.environ.pop("VOLC_UDF_USE_PROCESS")
     rp._active_budget.cache_clear()
 

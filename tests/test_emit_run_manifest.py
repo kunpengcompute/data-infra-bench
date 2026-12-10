@@ -69,7 +69,7 @@ def _task(task_id: str = "pipeline_text_vectorize_full_min@v0"):
 
 def test_normalize_pipeline_id_from_versioned_task_id_and_path():
     assert normalize_pipeline_id("pipeline_text_vectorize_full_min@v0") == "pipeline_text_vectorize_full_min"
-    assert normalize_pipeline_id("tasks/pipeline_pdf_full_min.json") == "pipeline_pdf_full_min"
+    assert normalize_pipeline_id("tasks/pipeline_pdf_full_min_v1.json") == "pipeline_pdf_full_min_v1"
 
 
 def test_find_write_lance_sink_uses_last_sink():

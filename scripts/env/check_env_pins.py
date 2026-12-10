@@ -17,7 +17,7 @@ write_lance sink 三层错误），这个漂移几天都没暴露。等它暴露
     python scripts/env/check_env_pins.py
 
     # 显式指定
-    python scripts/env/check_env_pins.py --env xdj --python /root/miniconda3/envs/xdj/bin/python
+    python scripts/env/check_env_pins.py --env xdj --python "$CONDA_PREFIX/bin/python"
 
     # 两机两环境全查（跑前门禁）
     for e in xarch xdj; do

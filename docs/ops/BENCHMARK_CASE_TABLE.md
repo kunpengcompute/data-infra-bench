@@ -15,7 +15,7 @@
 | cross_arch | 音频 | 运行者指定 | BM-AUD-01：ASR 音频准备 | Common Voice 22.0；FFmpeg 准备与物理切片，不含 ASR 推理 | 对象准备／切片耗时、片段及失败量 | 待运行 | 待运行 | 待运行 | 逐版本登记 |
 | cross_arch | 视频 | 运行者指定 | BM-VID-01：长视频场景切分 | Open-Sora-Plan；预处理、场景切分、细切及代表帧 | 分阶段耗时、片段／帧／失败量 | 待运行 | 待运行 | 待运行 | 逐版本登记 |
 | cross_arch | PDF | 运行者指定 | BM-PDF-01：PDF 解析向量化 | pdfa-eng-wds 原始 PDF；解析／OCR／表格／切块／MiniLM-384→六表 | 端到端与阶段耗时、页／块／向量／失败量 | 待运行 | 待运行 | 待运行 | 逐版本登记 |
-| cross_arch | AD 视频 | 运行者指定 | BM-AD-05：视频处理（含 rosbag 入湖） | nuScenes 原图＋元数据→H.265／rosbag→入湖→B1／媒体引擎→公共缩放→Ray CPU 张量 | 构建、入湖、视频处理分别计时、分别报告；当前分析只看视频处理（两路各自从冻结请求到 CPU 张量）；逐目标核对 | 待运行 | 待运行 | 待运行 | 引擎实现及 B1 外部接口另行提供 |
+| cross_arch | AD 视频 | 运行者指定 | BM-AD-05：视频处理（含 rosbag 入湖） | nuScenes 原图＋元数据→H.265／rosbag→入湖→B1／媒体引擎→公共缩放→Ray CPU 张量 | 构建、入湖、视频处理分别计时、分别报告；当前分析只看视频处理（两路各自从冻结请求到 CPU 张量）；逐目标核对 | 待运行 | 待运行 | 待运行 | 公开 B1 可单跑，引擎可选 |
 | R1／R2／R3 | 向量 | 运行者指定 | BM-VEC-01：Lance 向量检索 | Cohere v3，2 亿×1024 维；V0 或 V0／OPT，不强制 PCA／SVE | 构建耗时、召回、固定／动态时延、QPS、内存与缓存隔离 | 待运行 | 待运行 | 待运行 | 待测 Lance 身份独立登记 |
 
 ## 1 典配
@@ -57,7 +57,7 @@
 | BM-AUD-01 | ASR 音频准备 | tasks/audio_asr_prep_canonical_v1.json | audio | scripts/pipelines/run_two_layer_audio.py | 不把共享准备阶段冒充两个独立引擎全链 |
 | BM-VID-01 | 长视频场景切分 | tasks/video_scene_split_etl_v1.json | video | scripts/pipelines/run_two_layer_video_segments.py | Daft／FFmpeg／PyAV，无完整 DJ 对照 |
 | BM-PDF-01 | PDF 文档解析向量化 | tasks/pipeline_pdf_full_min_v1.json | pdf | scripts/pipelines/run_two_layer_pdf.py | 六表深度链，无完整 DJ 对照 |
-| BM-AD-05 | 视频处理（构建＋入湖＋处理） | tasks/pipeline_ad_video.json | ads | scripts/pipelines/run_ad_video.py --task tasks/pipeline_ad_video.json | 一个父级业务；媒体引擎实现与 B1 接口是外部依赖 |
+| BM-AD-05 | 视频处理（构建＋入湖＋处理） | tasks/pipeline_ad_video.json | ads | scripts/pipelines/run_ad_video.py --task tasks/pipeline_ad_video.json | 一个父级业务；默认 B1，媒体引擎按需接入 |
 | BM-VEC-01 | Lance 向量检索 | tasks/pipeline_lance_vector_search_v1.json | vector | scripts/pipelines/run_lance_vector_bench.py | V0 基线，可显式提供 OPT；历史 V1／V2 不作为必选 |
 
 ### 3.2 数据集与正式规模
@@ -78,7 +78,7 @@
 
 没有完整 DJ 对照的 pipeline 不强造 DJ 等价要求。主要比较固定的同一基线优化前后，保留输入、版本、依赖、资源及计时边界；不同实现的输出差异单独报告，不混用正确性结论与更快耗时。
 
-AD 视频当前父级使用 v2 启动配置，内部仍保留新合同未批准的 `formal=false`。媒体引擎导入／构建记录工具属于外部扩展，不随本公开范围提供；使用前须提供经过审核的适配工具、引擎环境与冻结 B1 接口。不能把旧子阶段 golden 当作新父级正式验收。
+AD 视频当前父级使用 v2 启动配置，内部仍保留新合同未批准的 `formal=false`。媒体引擎导入／构建记录工具属于外部扩展，不随本公开范围提供；单跑 B1 只需公开 B1 文件与公共运行依赖；引擎路线另需配套适配工具和宿主。不能把旧子阶段 golden 当作新父级正式验收。
 
 ## 4 单一视频处理入口
 
@@ -91,10 +91,9 @@ python scripts/pipelines/run_primary_pipeline.py audio --objects-lance "$AUDIO_O
 python scripts/pipelines/run_primary_pipeline.py video --objects-lance "$VIDEO_OBJECTS" --out-dir output/video
 python scripts/pipelines/run_primary_pipeline.py pdf --pdf-manifest "$PDF_MANIFEST" --out-dir output/pdf
 
-# External media integration and frozen B1 interface must be supplied first.
+# B1 source acquisition is documented in NATIVE_EXECUTION.md.
 python scripts/pipelines/run_primary_pipeline.py ads --nusc-root "$NUSC_ROOT" \
-  --tier s0 --sample-count 12 --media-python "$PY_ENGINE" \
-  --media-fork-root "$ENGINE_SOURCE" --official "$B1_INTERFACE" --out-dir output/ad-video
+  --tier s0 --sample-count 12 --official "$B1_INTERFACE" --out-dir output/ad-video
 
 # Prepare data, filter conditions and truth using the dedicated vector CLI first.
 python scripts/pipelines/run_primary_pipeline.py vector --work-dir "$VECTOR_WORK" \
@@ -106,20 +105,16 @@ python scripts/pipelines/run_primary_pipeline.py vector --work-dir "$VECTOR_WORK
   --opt-build opt.json --out-dir output/vector-opt
 ```
 
-默认 cross_arch 需要满足典配；冒烟运行显式选择 `--profile smoke --ray-num-cpus 4`。所有输出目录必须新建，不能覆盖旧结果。向量专用 CLI 的 `--baseline-only` 与 `--opt-build` 互斥；不带这两个开关仍保留历史矩阵。
+默认 cross_arch 需要满足典配；冒烟运行显式选择 `--profile smoke --ray-num-cpus 4`。所有输出目录必须新建，不能覆盖旧结果。向量专用 CLI 的 `--baseline-only` 与 `--opt-build` 互斥；默认仅运行 V0。
 
 细节见[安装手册](INSTALL_DEPLOY.md)、[执行方式](NATIVE_EXECUTION.md)、[扩展链](EXTENDED_PIPELINES.md)和[候选命令](CORE_CANDIDATES.md)。
 
-## 5 历史组件
+## 5 配套任务
 
-| 历史任务／编号 | 当前处理 | 历史代码／结果 |
+| 所属业务 | 组件 | 用途 |
 |---|---|---|
-| BM-TXT-01／pipeline_text_fineweb_full_min | 不在当前七条，文本主线是 TXT-02 | 保留，基线不自动迁移 |
-| BM-AD-01／pipeline_ad_hardcase_nuscenes | 难例研究，不是当前视频处理主用例 | 保留回归 |
-| BM-AD-02／pipeline_ad_video_rosbag_ingest | 并入 BM-AD-05 入湖阶段 | 内部组件与排错保留 |
-| BM-AD-03／pipeline_ad_video_gop_dataloader | 并入 BM-AD-05 视频处理阶段 | 内部组件与排错保留 |
-| BM-AD-04／pipeline_ad_hardcase_video | 不在当前七条 | 保留历史覆盖 |
-| formal_pipelines.json 的旧 4／14 任务组 | 兼容／回归组，不代表当前业务选型 | 不自动修改旧调用 |
+| BM-AD-05 | rosbag 入湖、GOP 取帧 | 供父任务分阶段执行和检查 |
+| BM-VEC-01 | smoke、Pilot | 检查公开 V0；为正式检索选择索引分区 |
 
 ## 6 表格维护
 

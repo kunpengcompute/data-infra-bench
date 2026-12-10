@@ -63,7 +63,7 @@ def test_daft_only_set_matches_audit():
     daft_only = {k for k in osp.OP_SOURCE_POLICY if osp.is_daft_only(k)}
     # vectorize / pdf / ad / dataflow 是结构性无 DJ
     for op in ("bge_vectorize_mapper", "image_clip_vectorize_mapper",
-               "pdf_parse_mapper", "ad_index_mapper", "anti_join", "write_lance"):
+               "pdf_parse_mapper", "h265_frame_offset_compute", "anti_join", "write_lance"):
         assert op in daft_only
     # 文本清洗类必须有 DJ 基线（不是 daft_only）
     for op in ("clean_html_mapper", "text_length_filter", "audio_nmf_snr_filter"):

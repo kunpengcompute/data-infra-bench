@@ -17,7 +17,7 @@ SOURCE = ROOT / "docs/ops/BENCHMARK_CASE_TABLE.md"
 OUTPUT = SOURCE.with_suffix(".xlsx")
 NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
-SHEETS = ("用例总表", "典配", "资源与并发", "入口", "数据集", "历史组件")
+SHEETS = ("用例总表", "典配", "资源与并发", "入口", "数据集", "配套任务")
 ET.register_namespace("", NS)
 ET.register_namespace("r", REL)
 

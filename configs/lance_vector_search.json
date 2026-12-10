@@ -1,5 +1,5 @@
 {
-  "_doc": "Lance 向量检索验收配置（docs/ops/EXTENDED_PIPELINES.md）。分支会更新：换 commit 只改 builds.*.commit，并重建对应环境；V2 派生自 V1（base_build + cherry_pick），V1 更新后 V2 一并重建。",
+  "_doc": "公开基线固定为 V0。比较优化构建时通过 --opt-build 指定版本身份。",
   "builds": {
     "V0": {
       "role": "原生 Lance",
@@ -9,51 +9,11 @@
       "features": [
         "IVF_RQ"
       ]
-    },
-    "V1": {
-      "role": "+PCA 预变换",
-      "repo": "https://github.com/beautygua/lance.git",
-      "commit": "4a4090d2988235c0dfbbddf4f9b51079ac8d8942",
-      "expected_version_prefix": "14.0.0",
-      "features": [
-        "IVF_RQ",
-        "PCA"
-      ],
-      "_branch": "feat/pca-python（作者确认的最新 PCA 分支）"
-    },
-    "V2": {
-      "role": "+PCA +SVE 距离表（鲲鹏 950）：V1 的提交 + cherry-pick SVE 提交，V1 更新时随之更新",
-      "repo": "https://github.com/beautygua/lance.git",
-      "base_build": "V1",
-      "cherry_pick": [
-        "0e5f7c5728834f7be6a4422a861897eefc1ee331"
-      ],
-      "_cherry_pick_source": "feat/sve-dist-table 的唯一 SVE 提交（perf(linalg): add a 256-bit SVE fast-scan for RaBitQ distance tables）",
-      "expected_version_prefix": "14.0.0",
-      "features": [
-        "IVF_RQ",
-        "PCA",
-        "SVE_DIST_TABLE"
-      ],
-      "query_only_reuses": "V1"
     }
   },
   "machines": {
-    "kunpeng950": {
-      "arch": "aarch64",
-      "builds": [
-        "V0",
-        "V1",
-        "V2"
-      ]
-    },
-    "epyc9654": {
-      "arch": "x86_64",
-      "builds": [
-        "V0",
-        "V1"
-      ]
-    }
+    "kunpeng950": {"arch": "aarch64", "builds": ["V0"]},
+    "epyc9654": {"arch": "x86_64", "builds": ["V0"]}
   },
   "tiers": {
     "R1": {

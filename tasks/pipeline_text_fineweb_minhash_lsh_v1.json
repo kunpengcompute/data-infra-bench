@@ -115,7 +115,6 @@
   "expected": {
     "output_rows_lte_input_rows": true,
     "minhash_num_permutations": 64,
-    "lsh_bands": 8,
-    "previous_version": "tasks/pipeline_text_fineweb_minhash_lsh.json (v0, text_neardup_s0 from C4)"
+    "lsh_bands": 8
   }
 }

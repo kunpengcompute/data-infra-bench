@@ -51,7 +51,7 @@ def test_resolve_core_inputs_fails_before_write_for_missing_or_unknown_input(tmp
 
 def test_cli_writes_a_compatible_sidecar_for_one_core_input(tmp_path):
     data_root = tmp_path / "data"
-    input_path = data_root / "fixtures" / "text_fineweb_edu_s0.lance"
+    input_path = data_root / "fixtures" / "primary7" / "text_fineweb_edu.lance"
     input_path.mkdir(parents=True)
     (input_path / "part-0.bin").write_bytes(b"fixture")
     out_dir = tmp_path / "sidecars"
@@ -64,7 +64,7 @@ def test_cli_writes_a_compatible_sidecar_for_one_core_input(tmp_path):
             "--root",
             str(data_root),
             "--pipeline",
-            "pipeline_text_fineweb_full_min",
+            "pipeline_text_fineweb_minhash_lsh_v1",
             "--out-dir",
             str(out_dir),
         ],
@@ -75,9 +75,9 @@ def test_cli_writes_a_compatible_sidecar_for_one_core_input(tmp_path):
 
     assert result.returncode == 0, result.stdout + result.stderr
     sidecar = json.loads(
-        (out_dir / "pipeline_text_fineweb_full_min.scale.freeze.json").read_text()
+        (out_dir / "pipeline_text_fineweb_minhash_lsh_v1.scale.freeze.json").read_text()
     )
-    assert sidecar["pipeline"] == "pipeline_text_fineweb_full_min"
+    assert sidecar["pipeline"] == "pipeline_text_fineweb_minhash_lsh_v1"
     assert sidecar["threshold_status"] == "TBD"
     assert sidecar["input_path"] == str(input_path)
     assert sidecar["perf_unblocked"] is False

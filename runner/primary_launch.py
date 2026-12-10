@@ -45,8 +45,8 @@ TUNABLE = {
     "pdf": {"profile": {}, "env": {**_LANCE_ENV, **_DAFT_THREAD_ENV},
             "args": {"object-partitions": _INT, "udf-concurrency": _INT, "udf-mode": ("actor_pool", "process"),
                      "document-order": ("input", "largest_first")}},
-    "ads": {"profile": {}, "env": dict(_DAFT_THREAD_ENV),
-            "args": {"ingest-partitions": _INT, "partitions": _INT, "udf-concurrency": _INT, "build-workers": _INT}},
+    "ads": {"profile": {}, "env": {**_DAFT_THREAD_ENV, "VOLC_ADS_UDF_TRACE": _BOOL01},
+            "args": {"udf-batch-size": _INT, "ingest-partitions": _INT, "partitions": _INT, "udf-concurrency": _INT, "build-workers": _INT}},
     "vector": {"profile": {}, "env": {}, "args": {}},
 }
 # Knobs that size an actor or thread pool inside the job; they may not exceed the job's CPU budget.
@@ -218,9 +218,14 @@ def command_for(row, args, budget):
     cpus = str(budget["ray_cpus"])
     prefix = [sys.executable]
     kind = row["id"]
+    mode = getattr(args, "operator_mode", None)
+    if mode and kind not in {"text", "image"}:
+        raise ValueError("--operator-mode applies to the generic text/image operator chain")
     if kind in {"text", "image"}:
         profile = {"use_ray": True, "ray_num_cpus": int(cpus), "materialize_policy": "end",
                    "timing_tier": "p0", "into_partitions": int(cpus)}
+        if mode:
+            profile["operator_mode"] = mode
         return prefix + ["-m", "runner.run_perf_suite", "--task", str(task), "--engine", "daft_ray",
                          "--out_dir", str(out / "artifacts"), "--cluster_profile", json.dumps(profile)]
     if kind in {"audio", "video"}:
@@ -243,19 +248,20 @@ def command_for(row, args, budget):
                          "--metrics-json", str(out / "metrics.json")]
     if kind == "ads":
         video_profile = getattr(args, "video_profile", None) or "rgb24"
-        needed = ("nusc_root", "media_python", "media_fork_root") + (("official",) if video_profile == "rgb24" else ())
+        if bool(args.media_python) != bool(args.media_fork_root):
+            raise ValueError("provide both --media-python and --media-fork-root for the engine")
+        needed = ("nusc_root",) + (("official",) if video_profile == "rgb24" or not args.media_python else ())
         missing = [key for key in needed if not getattr(args, key)]
         if missing:
             raise ValueError(f"AD requires {missing}")
         command = prefix + [str(ROOT / row["entry"]), "--task", str(task), "--nusc-root", str(args.nusc_root),
-                            "--media-python", str(args.media_python), "--media-fork-root", str(args.media_fork_root),
                             *(["--official", str(args.official)] if args.official else []),
                             *(["--video-profile", video_profile] if video_profile != "rgb24" else []),
                             "--out-dir", str(out / "ads"),
                             "--executor", "ray", "--ray-profile", budget["profile"], "--ray-num-cpus", cpus,
                             "--ingest-partitions", cpus, "--partitions", cpus, "--udf-concurrency", cpus,
                             "--build-workers", cpus]
-        for key in ("tables_dir", "tier", "sample_count", "warmup", "media_engine_path", "media_importer", "fb_media_engine_path"):
+        for key in ("media_python", "media_fork_root", "media_tools_dir", "tables_dir", "tier", "sample_count", "warmup", "media_engine_path", "media_importer", "fb_media_engine_path"):
             if getattr(args, key, None) is not None:
                 command += ["--" + key.replace("_", "-"), str(getattr(args, key))]
         return command
@@ -304,9 +310,11 @@ def run_vector_job(command, env, log_path, cpus):
         os.environ.update(old_env)
 
 
-def verify_runtime_receipts(kind, directory, budget):
+def verify_runtime_receipts(kind, directory, budget, *, ads_engine=True):
     expected = {"text": {"generic"}, "image": {"generic"}, "audio": {"audio"}, "video": {"video"},
                 "pdf": {"pdf"}, "ads": {"ads_build", "ads_ingest", "ads_decode", "ads_b1"}, "vector": {"vector_job"}}[kind]
+    if kind == "ads" and not ads_engine:
+        expected = expected - {"ads_decode"}
     records = [json.loads(path.read_text()) for path in directory.glob("*.json")]
     observed = {record["stage"] for record in records}
     expected_env = budget.get("thread_env") or {}
@@ -342,22 +350,23 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("pipeline", choices=[r["id"] for r in rows])
     parser.add_argument("--profile", choices=PROFILES, default="cross_arch",
-                        help="cross_arch: equal-resource comparison (shared 80-physical-core range, controlled threads); "
+                        help="cross_arch: equal-resource comparison (shared physical-core range, controlled threads); "
                              "machine_max: per-machine capacity (memory-derived cores, unpinned); "
                              "oob: out-of-box (unpinned, library defaults); smoke: development")
     parser.add_argument("--ray-num-cpus", type=int)
     parser.add_argument("--out-dir", type=Path, required=True)
     parser.add_argument("--dry-run", action="store_true")
     for name in ("objects-lance", "pdf-manifest", "nusc-root", "tables-dir", "media-python", "media-fork-root",
-                 "official", "media-engine-path", "media-importer", "fb-media-engine-path", "work-dir", "opt-build",
+                 "official", "media-tools-dir", "media-engine-path", "media-importer", "fb-media-engine-path", "work-dir", "opt-build",
                  "vector-task"):
         parser.add_argument("--" + name, type=Path, default=None)
     parser.add_argument("--video-profile", choices=("rgb24", "gray12le"),
                         help="AD video line: rgb24 (default, accepted baseline) or gray12le (test line, B1 optional)")
+    parser.add_argument("--operator-mode", choices=("native", "udf"), help="Select implementations for supported text/image operators")
     parser.add_argument("--tier")
     parser.add_argument("--sample-count", type=int)
     parser.add_argument("--warmup", type=int, help="AD video: untimed video-processing rounds before the timed ones")
-    parser.add_argument("--machine", choices=("kunpeng950", "epyc9654"))
+    parser.add_argument("--machine", choices=("kunpeng950", "epyc9654", "devbox"))
     parser.add_argument("--vector-python", action="append", metavar="LABEL=PATH")
     parser.add_argument("--tuning", type=Path, default=None,
                         help="JSON of scheduling knobs ({profile, env, args}); only the TUNABLE keys of this pipeline")
@@ -430,7 +439,7 @@ def main(argv=None):
             with (args.out_dir / "pipeline.log").open("w", encoding="utf-8") as log:
                 rc = subprocess.run(command, cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT).returncode
         if rc == 0:
-            audit = verify_runtime_receipts(args.pipeline, Path(budget["receipt_dir"]), budget)
+            audit = verify_runtime_receipts(args.pipeline, Path(budget["receipt_dir"]), budget, ads_engine=bool(args.media_python))
             (args.out_dir / "resource_audit.json").write_text(json.dumps(audit, indent=2))
             operators = verify_operator_receipts(args.pipeline, args.out_dir)
             (args.out_dir / "operator_audit.json").write_text(json.dumps(operators, ensure_ascii=False, indent=2))

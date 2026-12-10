@@ -16,7 +16,7 @@ import pytest
 _REPO = Path(__file__).resolve().parents[1]
 _GOLDEN = json.loads((_REPO / "configs" / "golden_acceptance.json").read_text())
 
-_IMAGE_TASKS = ["image_laion_clean_canonical", "image_coco_audit"]
+_IMAGE_TASKS = ["pipeline_image_full_min_v2"]
 
 
 def _task(pid: str) -> dict:
@@ -30,15 +30,15 @@ def _sink_step(task: dict) -> dict:
 
 
 @pytest.mark.parametrize("pid", _IMAGE_TASKS)
-def test_sink_field_is_file_path(pid: str):
+def test_sink_field_is_clip_embedding(pid: str):
     params = _sink_step(_task(pid)).get("params") or {}
-    assert params.get("field") == "file_path", f"{pid} sink 须显式 field=file_path"
+    assert params.get("field") == "clip_embedding", f"{pid} sink 须显式 field=clip_embedding"
 
 
 @pytest.mark.parametrize("pid", _IMAGE_TASKS)
-def test_golden_requires_file_path_column(pid: str):
+def test_golden_requires_clip_embedding_column(pid: str):
     contract = _GOLDEN["pipelines"][pid]
-    assert "file_path" in contract.get("required_columns", []), f"{pid} 合同须要求 file_path 列"
+    assert "clip_embedding" in contract.get("required_columns", []), f"{pid} 合同须要求 clip_embedding 列"
 
 
 @pytest.mark.parametrize("pid", _IMAGE_TASKS)

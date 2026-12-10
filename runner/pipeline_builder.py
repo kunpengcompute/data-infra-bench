@@ -290,35 +290,8 @@ def _make_list_mapper_udf(fn):
     return udf
 
 
-@daft.func(return_dtype=DataType.string())
-def _ad_relkey_udf(p: str) -> str:
-    """file_path → nuScenes 相对 join 键(samples/CHANNEL/xxx)。file_path 恒非 null，行式即可。
-    用相对路径而非 basename：全量 nuScenes 下 basename 撞名(samples/sweeps 同名，实测 10 处)。"""
-    from ops.ad_ops import nusc_rel_key
-    return nusc_rel_key(p)
 
 
-@daft.udf(return_dtype=DataType.string())
-def _ad_assemble_udf(file_path, sample_token, channel, modality, timestamp):
-    """批式组装 ad_index_json（多列；unmatched 行的 null 须显式处理，故用批 @daft.udf）。
-
-    与 mapper 路径 dj_ad_index_real **共用** ops.ad_ops.assemble_ad_index_json，保证八键/
-    枚举/空值/字段顺序完全一致。aligned = 该行是否 join 命中。
-    """
-    from ops.ad_ops import assemble_ad_index_json
-
-    fps = file_path.to_pylist()
-    n = len(fps)
-    if n == 0:  # 空分区 → 空列（同 _make_vector_mapper_udf 防零 series）
-        return []
-    sts = sample_token.to_pylist()
-    chs = channel.to_pylist()
-    mds = modality.to_pylist()
-    tss = timestamp.to_pylist()
-    return [
-        assemble_ad_index_json(fps[i], sts[i], chs[i], mds[i], tss[i], aligned=sts[i] is not None)
-        for i in range(n)
-    ]
 
 
 def _materialize_at_end(profile: dict[str, Any]) -> bool:
@@ -1327,34 +1300,6 @@ def _apply_join(
     dj_ops = step_dj_ops(step)
     from paths import resolve_data_path
 
-    if dj_ops == "ad_index_lookup_join":
-        # AD 样本索引对齐：left-join 列式 nuScenes 索引表 → 共用 assemble 组装 ad_index_json。
-        # 替代 ad_sensor_align_mapper 的逐行 7GB dict 查（反扩展修复）。
-        params = step.get("params") or {}
-        idx_rel = params.get("index_uri") or params.get("right_uri")
-        if not idx_rel:
-            raise ValueError("ad_index_lookup_join 需 params.index_uri（nuScenes 索引 Lance 路径）")
-        idx_path = resolve_data_path(idx_rel)
-        if not idx_path.exists():
-            # 回退规则：声明 join 但索引缺失 → **明确失败**，不静默回退 mapper
-            # （否则 A/B 结果失真）。索引由 scripts/data/build_nusc_index_lance.py 预建。
-            raise FileNotFoundError(
-                f"ad_index_lookup_join 索引不存在: {idx_path}；先跑 "
-                "scripts/data/build_nusc_index_lance.py 建表。join 模式不静默回退。")
-        base_cols = ["filename", "sample_token", "channel", "modality", "timestamp"]
-        # keep_columns（可选）：额外带出的索引列 + 保留左表全部列（AD hardcase C 阶段要关系键/位姿）。
-        # 缺省时行为与原先完全一致：只输出 ad_index_json。
-        keep = [c for c in (params.get("keep_columns") or []) if c not in base_cols]
-        right = daft.read_lance(str(idx_path)).select(*[col(c) for c in base_cols + keep])
-        kkey = "_ad_relkey"
-        df = df.with_column(kkey, _ad_relkey_udf(col(current_field)))
-        df = df.join(right, left_on=kkey, right_on="filename", how="left")
-        df = df.with_column("ad_index_json", _ad_assemble_udf(
-            col(current_field), col("sample_token"), col("channel"),
-            col("modality"), col("timestamp")))
-        if params.get("keep_columns") is not None:
-            return df, "ad_index_json"
-        return df.select(col("ad_index_json")), "ad_index_json"
 
     if dj_ops != "anti_join":
         raise NotImplementedError(f"Unsupported join op: {dj_ops}")
@@ -1478,31 +1423,6 @@ def _measure_lance_scan_baseline(lance_path: Path, field: str) -> tuple[float, f
     read_plan_s = time.perf_counter() - t0
     _, materialize_s = time_materialize_count(lambda: df.select(field).count_rows())
     return read_plan_s, materialize_s
-
-
-def _ad_alignment_meta(pipeline: list[dict[str, Any]]) -> dict[str, Any] | None:
-    """记录 AD 对齐模式到结果元数据(alignment_mode/index 路径/行数)。
-
-    模式由 task pipeline 声明的算子决定(唯一开关，无隐式特判/无环境覆盖)：
-    含 ad_index_lookup_join → join；含 ad_sensor_align_mapper → mapper；都无 → None(非 AD，不污染)。
-    join 模式顺带读索引 Lance 行数作指纹(轻量 count)，供 A/B 审计防失真。
-    """
-    ops = [step_dj_ops(s) for s in (pipeline or [])]
-    if "ad_index_lookup_join" in ops:
-        step = next(s for s in pipeline if step_dj_ops(s) == "ad_index_lookup_join")
-        params = step.get("params") or {}
-        idx = params.get("index_uri") or params.get("right_uri")
-        meta: dict[str, Any] = {"alignment_mode": "join", "index_uri": idx}
-        try:
-            from paths import resolve_data_path
-            meta["index_rows"] = daft.read_lance(str(resolve_data_path(idx))).count_rows()
-        except Exception as exc:  # noqa: BLE001 — 索引读不到如实记，不静默
-            meta["index_rows"] = None
-            meta["index_error"] = f"{type(exc).__name__}: {exc}"
-        return meta
-    if "ad_sensor_align_mapper" in ops:
-        return {"alignment_mode": "mapper"}
-    return None
 
 
 def run_daft_text_pipeline(
@@ -1913,10 +1833,6 @@ def run_daft_text_pipeline(
         metrics["timing_profile"] = timing_profile
     elif timing_tier == "p1":
         metrics["timing_profile"] = timing_profile
-
-    _align_meta = _ad_alignment_meta(pipeline)
-    if _align_meta is not None:
-        metrics["ad_alignment"] = _align_meta
 
     # 声明 = 执行：每个声明步骤一条记录，sink 按是否真写入计；正式入口核对（runner/op_ledger.py）
     from runner.op_ledger import builder_report, write_operator_receipt

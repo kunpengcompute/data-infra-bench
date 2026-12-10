@@ -9,7 +9,7 @@ Daft fanout(PyAV) vs DJ fanout(ffmpeg)，按 parent_id 比派生行数（设计 
 
     # keyframe，默认 exact
     python scripts/pipelines/compare_fanout_engines.py \\
-        --task tasks/video_vectorize_cpu.json \\
+        --task "$CUSTOM_VIDEO_TASK" \\
         --objects-lance $DE/fixtures/canonical/msrvtt_video.lance \\
         --spec '{"strategy":"keyframe"}' \\
         --segments-out /tmp/msrvtt_daft_frames.lance \\

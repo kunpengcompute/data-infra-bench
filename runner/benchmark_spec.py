@@ -23,7 +23,7 @@ from typing import Any
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _CLASSIFICATION = _REPO_ROOT / "configs" / "pipeline_classification.json"
-_LAYERS = ("core_business", "framework_parity", "engine_best")   # 14 条(排除 legacy_debug_prefixes)
+_LAYERS = ("core_business", "framework_parity", "engine_best", "specialized")
 
 
 def _load_classification() -> dict[str, list[str]]:
@@ -42,12 +42,14 @@ def _layer_of(pipeline_id: str, cls: dict[str, list[str]]) -> str:
     for layer in _LAYERS:
         if pipeline_id in (cls.get(layer) or []):
             return layer
-    raise ValueError(f"pipeline {pipeline_id!r} 不在 14 条分层(core/parity/engine_best)内")
+    raise ValueError(f"pipeline {pipeline_id!r} 未在用例分类中登记")
 
 
 def _modality_of(pipeline_id: str) -> str:
     """从 pipeline_id 确定性解析模态;无法解析 → loud fail。"""
     pid = pipeline_id
+    if "lance_vector_search" in pid:
+        return "vector"
     if "ad_" in pid or "nuscenes" in pid:
         return "ad"
     for key in ("text", "audio", "video", "image", "pdf"):
@@ -120,7 +122,7 @@ def compile_pipeline_spec(pipeline_id: str) -> dict[str, Any]:
 
 
 def compile_all() -> dict[str, Any]:
-    """编译全部 14 条;任一条失败即抛(全覆盖 + loud fail)。"""
+    """编译全部 七条;任一条失败即抛(全覆盖 + loud fail)。"""
     specs = {pid: compile_pipeline_spec(pid) for pid in all_pipeline_ids()}
     # 汇总:各业务阶段/微操作/资源形状的算子计数(可 diff 的稳定摘要)
     stage_counts: dict[str, int] = {}

@@ -93,5 +93,3 @@ benchmark_contract:
     - bytes
     - sha256_rollup
     - partition_spec
-  canonical_media_regression: "PROFILE_NAME=smoke ROUNDS=1 bash scripts/validation/run_canonical_media_regression.sh"
-  core_full_acceptance: "bash scripts/pipelines/collect_d4_facts.sh"

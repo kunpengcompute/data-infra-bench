@@ -1,10 +1,7 @@
 {
   "schema_version": 1,
-  "purpose": "The seven currently enabled business pipelines. Historical formal_pipelines groups remain compatibility/regression groups, not the active business list. Selection does not imply performance acceptance or migration of team baselines.",
-  "selection_date": "2026-11-13",
+  "purpose": "Public runnable cases with workload, task and entry identities.",
   "launch_entry": "scripts/pipelines/run_primary_pipeline.py",
-  "inspection_commit": "59d0faf14c2166cd7334422b6a9cc17c18a4be03",
-  "closeout_review": "2026-11-12 integration 636aceb; functional checks only, target_connected and team freezes unchanged",
   "team_baselines": null,
   "pipelines": [
     {
@@ -14,7 +11,7 @@
       "task": "tasks/pipeline_text_fineweb_minhash_lsh_v1.json",
       "entry": "scripts/pipelines/run_pipeline.sh",
       "current_fixture": "fixtures/primary7/text_fineweb_edu.lance (FineWeb-Edu parquet via scripts/data/primary7_datasets.py build text)",
-      "target_dataset": "FineWeb-Edu (HuggingFaceFW/fineweb-edu), about 5.84 TB (user 2026-11-19)",
+      "target_dataset": "FineWeb-Edu (HuggingFaceFW/fineweb-edu), about 5.84 TB",
       "target_connected": false,
       "default_implementation": "Daft UDF/official DJ adapters plus native MinHash, 64 permutations, 8 bands; separate DJ executor",
       "candidate": "runner.text_alignment_candidate: explicit DJ clean/exact-dedup/chunk stage; not a full TXT-02 replacement",
@@ -30,9 +27,6 @@
         "Target-machine build at formal scale"
       ],
       "migration_changes_workload": true,
-      "previous_tasks": [
-        "tasks/pipeline_text_fineweb_minhash_lsh.json (current fixture: fixtures/text_neardup_s0.lance (800 rows; real C4 documents plus frozen near-duplicate variants))"
-      ],
       "input_contract": "configs/pipelines/primary7_datasets.json"
     },
     {
@@ -42,7 +36,7 @@
       "task": "tasks/video_scene_split_etl_v1.json",
       "entry": "scripts/pipelines/run_two_layer_video_segments.py",
       "current_fixture": "fixtures/primary7/open_sora_plan_pixabay_video.lance (pixabay_v2_tar via scripts/data/primary7_datasets.py build video)",
-      "target_dataset": "Open-Sora-Plan v1.1.0 pixabay_v2_tar (LanguageBind/Open-Sora-Plan-v1.1.0), user 2026-11-19",
+      "target_dataset": "Open-Sora-Plan v1.1.0 pixabay_v2_tar (LanguageBind/Open-Sora-Plan-v1.1.0)",
       "target_connected": false,
       "default_implementation": "FFmpeg/PyAV UDF; object filters precede scene and duration fanout",
       "candidate": "run_two_layer_video_segments.py --candidate-mode source-v1: preprocessing, physical scenes, duration subdivision and representative frames; explicit duration-filter scope",
@@ -60,9 +54,6 @@
         "Target-machine build at formal scale"
       ],
       "migration_changes_workload": true,
-      "previous_tasks": [
-        "tasks/video_scene_split_etl.json (current fixture: fixtures/canonical/msrvtt_video.lance (20 short clips))"
-      ],
       "input_contract": "configs/pipelines/primary7_datasets.json"
     },
     {
@@ -70,13 +61,9 @@
       "case_id": "BM-IMG-01",
       "name": "图像策管",
       "task": "tasks/pipeline_image_full_min_v2.json",
-      "previous_tasks": [
-        "tasks/pipeline_image_full_min_v1.json (current fixture: fixtures/media/image_manifest.jsonl (3 smoke images))",
-        "tasks/pipeline_image_full_min.json (v0: CLIP placeholder emitted a string, kept for reproduction)"
-      ],
       "entry": "scripts/pipelines/run_pipeline.sh",
       "current_fixture": "fixtures/primary7/webvision2_image.lance (WebVision 2.0 train tars via scripts/data/primary7_datasets.py build image)",
-      "target_dataset": "WebVision 2.0 benchmark, about 1.28 TB (user 2026-11-19)",
+      "target_dataset": "WebVision 2.0 benchmark, about 1.28 TB",
       "target_connected": false,
       "default_implementation": "CPU UDF, aHash dedup, three approved model placeholders (mock.v1; CLIP emits fixed_size_list<float>[512]; output keeps sample_id); partial native expressions",
       "candidate": "runner.media_quality_candidate: image quality metrics; Binary passthrough compatibility fixed",
@@ -117,9 +104,6 @@
         "Target-machine build at formal scale"
       ],
       "migration_changes_workload": true,
-      "previous_tasks": [
-        "tasks/audio_asr_prep_canonical.json (current fixture: fixtures/canonical/librispeech_audio.lance (50 rows declared in task))"
-      ],
       "input_contract": "configs/pipelines/primary7_datasets.json"
     },
     {
@@ -129,7 +113,7 @@
       "task": "tasks/pipeline_pdf_full_min_v1.json",
       "entry": "scripts/pipelines/run_two_layer_pdf.py",
       "current_fixture": "fixtures/primary7/pdfa_eng_pdf_manifest.jsonl (pdfa-eng-wds shards via scripts/data/primary7_datasets.py build pdf)",
-      "target_dataset": "pixparse/pdfa-eng-wds original PDFs in WebDataset shards, about 1.5 TB (user 2026-11-19)",
+      "target_dataset": "pixparse/pdfa-eng-wds original PDFs in WebDataset shards, about 1.5 TB",
       "target_connected": false,
       "default_implementation": "pdfplumber/OCR/tables/MiniLM-384; six Lance outputs; no complete DJ comparator",
       "candidate": "run_two_layer_pdf --bind-content --document-batch-size: optional identity and bounded derived-row batches",
@@ -146,9 +130,6 @@
         "Target-machine build at formal scale"
       ],
       "migration_changes_workload": true,
-      "previous_tasks": [
-        "tasks/pipeline_pdf_full_min.json (current fixture: configs/pdf_fixture_manifest.jsonl (three registered PDFs); old single-column task is not the deep entry)"
-      ],
       "input_contract": "configs/pipelines/primary7_datasets.json"
     },
     {
@@ -168,7 +149,7 @@
       "current_fixture": "Frozen nuScenes-derived rosbag tiers plus real nuScenes mini s0 raw reconstruction; rt10 candidate 12 samples / 216 targets",
       "target_dataset": "nuScenes original images and metadata",
       "target_connected": false,
-      "default_implementation": "One task-configured parent run: raw metadata and images, construction, rosbag ingestion, frozen rt10 requests, B1 seek/container adapter and engine, shared worker tensor output. Old v1 flags remain compatibility-only.",
+      "default_implementation": "Lance Blob and PyAV B1; optional media engine",
       "candidate": "scripts/pipelines/run_ad_video_sampling_candidate.py: raw images -> H.265/rosbag -> frozen random clip/10Hz requests -> B1 container candidate/engine -> common swscale/tensor -> Ray CPU output; opt-in, formal=false",
       "timing": "New contract separates construction, ingestion and video processing; old two-stage results do not cover construction",
       "verified": [
@@ -192,7 +173,7 @@
       "current_fixture": "Closure smoke: 12000 real Cohere rows, 24 held-out queries; five independent builds",
       "target_dataset": "CohereLabs/wikipedia-2023-11-embed-multilingual-v3; 200000000 rows x 1024 dimensions",
       "target_connected": false,
-      "default_implementation": "Historical V0/V1/V2 matrix with PCA/SVE-specific V2 linkage",
+      "default_implementation": "Public Lance V0",
       "candidate": "run_lance_vector_bench.py run --opt-build: independently identified OPT environment; no mandatory PCA/SVE",
       "timing": "Build, search and independent end-to-end passes; cgroup/cache gates and repeated-build variability retained",
       "verified": [
@@ -204,11 +185,7 @@
         "9654 comparison"
       ],
       "migration_changes_workload": true,
-      "previous_tasks": [
-        "tasks/pipeline_lance_vector_search.json (current fixture: Closure smoke: 12000 real Cohere rows, 24 held-out queries; five independent builds)"
-      ],
-      "resources_note": "v1: build tier B 16 cores / 32 GiB; search fixed at R1 12 cores / 6 GiB (user 2026-11-19)"
+      "resources_note": "v1: build tier B 16 cores / 32 GiB; search fixed at R1 12 cores / 6 GiB"
     }
-  ],
-  "inspection_note": "2026-11-19: five pipelines moved to task versions that read the fixed inputs in configs/pipelines/primary7_datasets.json; previous versions kept."
+  ]
 }

@@ -31,8 +31,8 @@ def test_pivot_and_ratio(tmp_path):
     _write(x86, "pipeline_text_fineweb_full_min@v0", "daft_ray", "ok", 20000, 19981, 40.0)
     _write(x86, "pipeline_text_fineweb_full_min@v0", "datajuicer_native", "ok", 20000, 19988, 20.0)
     # minhash:实现分歧任务,比值应标 ⚠ 而非数字
-    _write(arm, "text_corpus_minhash_dedup@v0", "daft_ray", "ok", 20000, 19991, 420.0)
-    _write(arm, "text_corpus_minhash_dedup@v0", "datajuicer_native", "ok", 20000, 19997, 33.0)
+    _write(arm, "pipeline_text_fineweb_minhash_lsh@v1", "daft_ray", "ok", 20000, 19991, 420.0)
+    _write(arm, "pipeline_text_fineweb_minhash_lsh@v1", "datajuicer_native", "ok", 20000, 19997, 33.0)
 
     recs = eng.collect([str(arm), str(x86)])
     assert len(recs) == 6
@@ -56,14 +56,14 @@ def test_pivot_and_ratio(tmp_path):
 
 def test_formal_pipeline_scope_labels_core_and_daft_only(tmp_path):
     d = tmp_path / "x86_64_run"
-    _write(d, "image_laion_clean_canonical@v0", "daft_ray", "ok", 20, 20, 7.0)
-    _write(d, "image_laion_clean_canonical@v0", "datajuicer_native", "ok", 20, 20, 6.0)
-    _write(d, "pipeline_image_full_min@v0", "daft_ray", "ok", 2, 2, 9.0)
+    _write(d, "pipeline_text_fineweb_minhash_lsh@v1", "daft_ray", "ok", 20, 20, 7.0)
+    _write(d, "pipeline_text_fineweb_minhash_lsh@v1", "datajuicer_native", "ok", 20, 20, 6.0)
+    _write(d, "pipeline_image_full_min@v2", "daft_ray", "ok", 2, 2, 9.0)
 
     md = eng.render(eng.collect([str(d)]))
-    assert "| image_laion_clean_canonical@v0 | fair_candidate |" in md
-    assert "| pipeline_image_full_min@v0 | daft_only |" in md
-    assert "canonical_media_core" in md
+    assert "| pipeline_text_fineweb_minhash_lsh@v1 | implementation_divergent |" in md
+    assert "| pipeline_image_full_min@v2 | daft_only |" in md
+    assert "MinHash" in md
 
 
 def test_digest_roundtrip(tmp_path):

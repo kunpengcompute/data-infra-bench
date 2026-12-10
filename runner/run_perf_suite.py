@@ -109,11 +109,6 @@ def run_engine_daft_ray(
     cluster_profile: Dict[str, Any] | None = None,
 ) -> Dict[str, Any]:
     """daft_ray 引擎入口：调用 run_daft_text_pipeline 执行 Daft/Ray stand-in pipeline。"""
-    if str(task.get("workload_kind") or "") == "relational_minhash_lsh_dedup":
-        from runner.pipeline_b import run_pipeline_b
-
-        return run_pipeline_b(task, resolved_input, cluster_profile=cluster_profile)
-
     from runner.pipeline_builder import run_daft_text_pipeline  # 延迟导入：见顶部注释
 
     pipeline = task.get("pipeline") or []

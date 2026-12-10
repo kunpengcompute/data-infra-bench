@@ -563,7 +563,7 @@ def run_ad_video_ingest(tables_dir: str, bag_root: str, out_dir: str, *, tier: s
                         tiers_config: str | Path = DEFAULT_TIERS_CONFIG, verify_bags_mode: str = "sha",
                         partitions: int | None = None) -> dict[str, Any]:
     import daft
-    from runner.ad_hardcase import _Meter, resolve_scene_tokens
+    from runner.nusc_scope import _Meter, resolve_scene_tokens
     tdir = Path(tables_dir)
     tmanifest = json.loads((tdir / "_manifest.json").read_text(encoding="utf-8"))
     bag_dir = Path(bag_root) / tier

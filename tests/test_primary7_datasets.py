@@ -47,7 +47,7 @@ def test_contract_tasks_and_inventory_agree():
             base = out["lance"][: -len(".lance")]
             assert task["input"]["jsonl_mirror"] == base + ".mirror.jsonl"
             assert task["input"]["mirror_meta"] == base + ".mirror.meta.json"
-        assert inventory[name]["previous_tasks"], "previous version must stay registered"
+        assert (REPO / inventory[name]["entry"]).is_file()
 
 
 def test_url_ranges_keep_zero_padding():
@@ -167,16 +167,18 @@ def test_text_build_keeps_upstream_id_and_ordinals(tmp_path):
     assert not p7.check("text", root=tmp_path)["ok"]
 
 
-def test_ads_and_vector_are_not_built_here():
+def test_ads_and_vector_are_not_built_here(tmp_path):
     for name in ("ads", "vector"):
         with pytest.raises(ValueError, match="own entry"):
             p7.spec_for(name)
 
 
-def test_launcher_pdf_manifest_comes_from_task():
+def test_launcher_pdf_manifest_comes_from_task(tmp_path):
     from runner.primary_launch import LEGACY_PDF_MANIFEST, pdf_manifest_for
     assert pdf_manifest_for(REPO / "tasks/pipeline_pdf_full_min_v1.json") == "fixtures/primary7/pdfa_eng_pdf_manifest.jsonl"
-    assert pdf_manifest_for(REPO / "tasks/pipeline_pdf_full_min.json") == LEGACY_PDF_MANIFEST
+    legacy = tmp_path / "legacy.json"
+    legacy.write_text("{}")
+    assert pdf_manifest_for(legacy) == LEGACY_PDF_MANIFEST
 
 
 def test_vector_v1_builds_in_tier_b_and_searches_only_r1():

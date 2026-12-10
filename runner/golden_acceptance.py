@@ -261,126 +261,8 @@ def check_golden(contract: Mapping[str, Any], result: Mapping[str, Any]) -> list
 
     # 13. AD hardcase（A–I）：输入冻结 + 各阶段表列齐/枚举 + B 唯一键 + D 守恒 + E 六路投影/点云覆盖
     #     + 点云读失败路由 + F 候选 == 按规则重算 + G 趋势/事件 + I 回归集 + H/I 模型链（完整链时）
-    if contract.get("hardcase_output"):
-        obs = result.get("ad_hardcase") or {}
-        if not obs.get("readable"):
-            errors.append(f"[{pid}] ad_hardcase 阶段表不可回读")
-        else:
-            have_cols = obs.get("columns") or {}
-            req_cols = dict(contract.get("hardcase_required_columns") or {})
-            if obs.get("model_chain"):
-                req_cols.update(contract.get("hardcase_model_required_columns") or {})
-            elif contract.get("require_model_chain"):
-                errors.append(f"[{pid}] 本次是 --no-model 基线(无 H 描述/Embedding、无 I 向量检索)，"
-                              f"正式验收须跑完整模型增强链")
-            for tname, req in req_cols.items():
-                for c in req:
-                    if c not in set(have_cols.get(tname) or []):
-                        errors.append(f"[{pid}] {tname} 缺列: {c}")
-            want_stages = list(contract.get("required_stages") or [])
-            if obs.get("model_chain"):
-                want_stages += list(contract.get("model_stages") or [])
-            missing_st = [x for x in want_stages if x not in (obs.get("stages_run") or [])]
-            if missing_st:
-                errors.append(f"[{pid}] 缺阶段: {missing_st}")
-            for ckey, okey, label in (
-                    ("index_status_enum", "index_status_values", "index_status"),
-                    ("sensor_failure_enum", "sensor_failure_codes", "sensor failure_code"),
-                    ("quality_status_enum", "quality_status_values", "quality_status"),
-                    ("failure_code_enum", "failure_codes", "failure_code"),
-                    ("trend_status_enum", "trend_status_values", "trend_status"),
-                    ("vru_class_enum", "vru_class_values", "vru_class"),
-                    ("turn_direction_enum", "turn_direction_values", "turn_direction"),
-                    ("split_enum", "split_values", "clip split"),
-                    ("camera_channel_enum", "camera_channel_values", "projection.channel")):
-                allowed = contract.get(ckey)
-                if allowed is not None:
-                    bad = set(obs.get(okey) or []) - {str(a) for a in allowed}
-                    if bad:
-                        errors.append(f"[{pid}] {label} 非法枚举值: {sorted(bad)}")
-            if contract.get("require_frozen_scope") and not obs.get("scope_frozen"):
-                errors.append(f"[{pid}] scene 范围不是已提交分档清单(configs/ad_hardcase_scene_tiers.json)")
-            if contract.get("require_sensor_manifest_verified") and not obs.get("sensor_manifest_verified"):
-                errors.append(f"[{pid}] 传感器文件未按冻结 sensor manifest 复核")
-            if contract.get("require_formal_sensor_freeze"):
-                if obs.get("sensor_n_missing") != 0:
-                    errors.append(f"[{pid}] sensor manifest 有 {obs.get('sensor_n_missing')} 个缺失文件"
-                                  f"(--allow-missing 冻结只能做机制诊断，正式验收须零缺失)")
-                if not obs.get("sensor_rollup_committed"):
-                    errors.append(f"[{pid}] sensor rollup 未回填提交到 configs/ad_hardcase_scene_tiers.json")
-            if contract.get("require_camera_sweep_manifest_verified") and not obs.get("camera_sweep_manifest_verified"):
-                errors.append(f"[{pid}] 相机 sweeps 未按冻结 camera_sweeps manifest 复核")
-            if contract.get("require_formal_camera_sweep_freeze"):
-                if obs.get("camera_sweep_n_missing") != 0:
-                    errors.append(f"[{pid}] camera_sweeps manifest 有 {obs.get('camera_sweep_n_missing')} 个缺失文件"
-                                  f"(--allow-missing 冻结只能做机制诊断，正式验收须零缺失)")
-                if not obs.get("camera_sweep_rollup_committed"):
-                    errors.append(f"[{pid}] camera_sweeps rollup 未回填提交到 configs/ad_hardcase_scene_tiers.json")
-                if not obs.get("camera_sweeps_match_index"):
-                    errors.append(f"[{pid}] 冻结的 camera_sweeps 与 hc_sensor_index 相机非关键帧集合不一致")
-            if obs.get("candidate_lidar_missing"):
-                errors.append(f"[{pid}] hc_candidates 有 {obs['candidate_lidar_missing']} 行无有效点云点数"
-                              f"(读取失败须路由到 hc_failures)")
-            if obs.get("image_scope", "none") != "none":
-                want_scope = contract.get("required_image_scope")
-                if want_scope and obs.get("image_scope") != want_scope:
-                    errors.append(f"[{pid}] J 阶段 image_scope={obs.get('image_scope')} 只覆盖部分相机帧，"
-                                  f"只能作诊断（正式验收用 {want_scope}）")
-                if contract.get("require_frozen_image_inputs") and not obs.get("image_inputs_frozen"):
-                    errors.append(f"[{pid}] J 阶段 image_scope={obs.get('image_scope')} 读了未冻结的相机 sweeps"
-                                  f"（清单有缺失、rollup 未回填或与 B 索引不一致），只能作诊断")
-                if not obs.get("camera_frames_complete_ok"):
-                    errors.append(f"[{pid}] hc_camera_frames 与本档应解码的相机帧集合不一致（缺帧/多帧/重复）")
-                if obs.get("n_image_failed"):
-                    errors.append(f"[{pid}] hc_camera_frames 有 {obs['n_image_failed']} 帧读取或解码失败（image_ok=false）")
-            elif contract.get("require_camera_frames"):
-                errors.append(f"[{pid}] 未运行 J 阶段（VOLC_HC_IMAGE_SCOPE=none），缺 hc_camera_frames")
-            vdim = contract.get("embedding_dim")
-            if obs.get("model_chain") and vdim:
-                vi = obs.get("embedding_vector") or {}
-                if not vi.get("is_fixed_size_list") or vi.get("dim") != int(vdim):
-                    errors.append(f"[{pid}] hc_event_embeddings.embedding 须为 fixed_size_list[{vdim}]，实际 {vi}")
-            checks = [
-                ("index_key_unique", "B 索引 filename 非唯一键或为空"),
-                ("sensor_records_unique", "C 传感器记录 file_path 不唯一或为空"),
-                ("sensor_failures_subset_ok", "D 传感器失败行不在 C 记录内或重复"),
-                ("object_frames_unique", "hc_object_frames.ann_token 不唯一(去重失效/join 放大)"),
-                ("object_ok_xor_failure_ok", "标注守恒破坏(每条须恰 ok 或进 hc_failures 之一)"),
-                ("projection_pairs_unique", "hc_camera_projections (ann_token, cam_sd_token) 不唯一"),
-                ("projection_full_camera_coverage_ok",
-                 "投影标注集合 != 全部合格标注，或有标注没恰好覆盖 6 路相机(投影为空/漏标注/缺通道)"),
-                ("lidar_support_covers_ok", "hc_lidar_support 未恰好覆盖全部合格标注"),
-                ("lidar_failures_routed_ok", "点云读取失败未正确路由(须 ⊆ 合格标注且不进候选，候选点数不得为空)"),
-                ("candidates_eq_rules_ok", "候选集合 != 按 params 从 hc_object_frames 重算的规则集合"),
-                ("trends_eq_candidates_ok", "hc_trends 集合 != 候选集合"),
-                ("events_eq_approaching_ok", "事件集合 != trend_status=approaching 的候选"),
-                ("clips_ok", "回归集 clip 不 ⊆ 事件/漏事件/缺传感器记录"),
-                ("scene_stats_cover_scope", "hc_scene_stats 行数 != 范围 scene 数"),
-            ]
-            if obs.get("model_chain"):
-                checks += [("descriptions_eq_events_ok", "H 描述集合 != 事件集合或有空描述"),
-                           ("embeddings_eq_events_ok", "H 向量集合 != 事件集合"),
-                           ("query_results_ok", "I 检索结果名次不全或命中非事件行")]
-            if contract.get("hardcase_skip_stage_i"):   # core 候选：I 不在本合同内，改查“确实没跑 I”
-                checks = [c for c in checks if c[0] not in ("clips_ok", "scene_stats_cover_scope", "query_results_ok")]
-                checks.append(("no_stage_i_ok", "core 候选跑了 I 或产出了 I 表（应由 pipeline_ad_hardcase_query 完成）"))
-            for okey, msg in checks:
-                if not obs.get(okey):
-                    errors.append(f"[{pid}] {msg}")
 
     # 13b2. 难例挖掘独立 I 候选：从落盘表重算的门禁逐项要求
-    if contract.get("hardcase_query_output"):
-        obs = result.get("ad_hardcase_query") or {}
-        if not obs.get("readable"):
-            errors.append(f"[{pid}] 独立 I 候选产出不可回读")
-        else:
-            gates = obs.get("gates") or {}
-            want = list(contract.get("required_query_gates") or ())
-            if obs.get("model_chain"):
-                want += list(contract.get("required_query_model_gates") or ())
-            for gate in want:
-                if not gates.get(gate):
-                    errors.append(f"[{pid}] 独立 I 门禁未过: {gate}")
 
     # 13c. AD 视频处理 pipeline：入湖 + 取帧作为一条验收
     if contract.get("video_chain_output"):
@@ -455,31 +337,6 @@ def check_golden(contract: Mapping[str, Any], result: Mapping[str, Any]) -> list
                     errors.append(f"[{pid}] dataloader 输出 {name} 缺列 {missing}")
 
     # 16. 难例挖掘 + 视频取帧联合产线：S2 冻结清单 + 全部 runner × 路线与独立 oracle 逐目标一致（重新对拍）
-    if contract.get("hardcase_video_output"):
-        obs = result.get("ad_hardcase_video") or {}
-        if not obs.get("readable"):
-            errors.append(f"[{pid}] 联合产线对拍不可复现: {obs.get('error')}")
-        else:
-            gates = obs.get("gates") or {}
-            for gate, ok in gates.items():
-                if not ok:
-                    errors.append(f"[{pid}] 联合门禁 {gate} 不过")
-            for gate in contract.get("hardcase_video_required_gates") or []:
-                if gate not in gates:
-                    errors.append(f"[{pid}] 联合产线缺必需门禁 {gate}（未执行不能算通过）")
-            mx = obs.get("matrix") or {}
-            if mx.get("missing_routes"):
-                errors.append(f"[{pid}] matrix 表缺路线 {mx['missing_routes']}")
-            bound = mx.get("bound_to_recheck") or {}
-            if not bound.get("ok"):
-                errors.append(f"[{pid}] 落盘 matrix 与本次独立重算不逐键一致"
-                              f"（多/缺/重复键或键以外任一列不同）: {bound.get('differences') or bound}")
-            if not mx.get("all_match") or not mx.get("unique_keys"):
-                errors.append(f"[{pid}] matrix 表逐目标与 oracle 不一致或有重复: {mx.get('per_route')}")
-            for name, required in (contract.get("hardcase_video_required_columns") or {}).items():
-                missing = sorted(set(required) - set((obs.get("columns") or {}).get(name) or []))
-                if missing:
-                    errors.append(f"[{pid}] {name} 缺列 {missing}")
 
     return errors
 
@@ -553,13 +410,6 @@ def validate_contract(contract: Mapping[str, Any]) -> list[str]:
             if k in contract and not isinstance(contract[k], Mapping):
                 errors.append(f"ad 视频 dataloader 合同 {k} 须为对象")
     # 联合产线合同结构自检：必需门禁、路线与 runner 都不能为空（否则“没跑的路线”会被当成通过）
-    if contract.get("hardcase_video_output"):
-        for k in ("hardcase_video_required_gates", "hardcase_video_required_paths", "hardcase_video_required_runners"):
-            if not isinstance(contract.get(k), list) or not contract.get(k):
-                errors.append(f"联合产线合同须有非空 {k} 数组")
-        if "hardcase_video_required_columns" in contract and \
-                not isinstance(contract["hardcase_video_required_columns"], Mapping):
-            errors.append("联合产线合同 hardcase_video_required_columns 须为对象")
     # AD 深度合同结构自检
     if contract.get("frames_output"):
         for k in ("objects_output", "samples_output", "frames_output", "sensors_output",

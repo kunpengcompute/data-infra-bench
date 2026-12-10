@@ -11,7 +11,7 @@
 用法::
 
     python scripts/pipelines/run_two_layer_audio.py \\
-        --task tasks/audio_asr_prep_canonical.json \\
+        --task tasks/audio_asr_prep_canonical_v1.json \\
         --spec '{"strategy":"fixed_interval_ms","interval_ms":1000}' \\
         --segments-out /tmp/librispeech_audio_segments.lance \\
         --seg-dir /tmp/audio_segments \\

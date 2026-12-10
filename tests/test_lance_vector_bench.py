@@ -24,6 +24,13 @@ from runner import vector_bench_run as vrun  # noqa: E402
 from runner import vector_bench_truth as vt  # noqa: E402
 
 CFG = json.loads((ROOT / "configs" / "lance_vector_search.json").read_text())
+# Synthetic variant identities exercise reuse and patch checks independently of the public V0 profile.
+CFG["builds"]["V1"] = {**CFG["builds"]["V0"], "features": ["IVF_RQ", "PCA"], "commit": "a" * 40}
+CFG["builds"]["V2"] = {**CFG["builds"]["V1"], "features": ["IVF_RQ", "PCA", "SVE_DIST_TABLE"],
+                       "base_build": "V1", "query_only_reuses": "V1", "cherry_pick": ["b" * 40]}
+CFG["machines"]["kunpeng950"]["builds"] = ["V0", "V1", "V2"]
+CFG["machines"]["epyc9654"]["builds"] = ["V0", "V1"]
+
 
 
 # ---------------------------------------------------------------------------
@@ -569,7 +576,10 @@ def test_run_limited_refuses_without_cgroup_unless_allowed(monkeypatch):
     assert r["status"] == "ok" and r["limit"] == "none"
 
 
-def test_build_script_dry_run(tmp_path):
+def test_build_script_dry_run(tmp_path, monkeypatch):
+    variants = tmp_path / "variants.json"
+    variants.write_text(json.dumps(CFG))
+    monkeypatch.setenv("VECTOR_BUILD_CONFIG", str(variants))
     r = subprocess.run(["bash", str(ROOT / "scripts/env/build_lance_variant.sh"), "V1", str(tmp_path / "venv"),
                         "--dry-run"], capture_output=True, text=True, env={**os.environ, "SRC_ROOT": str(tmp_path)})
     assert r.returncode == 0, r.stderr

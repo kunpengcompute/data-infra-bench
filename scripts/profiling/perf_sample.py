@@ -8,7 +8,7 @@ CPU-bound 的算子才对 CPU 架构敏感(NEON↔AVX/BLAS);若某算子墙钟�
 
 用法(包住任意命令):
     python3 scripts/profiling/perf_sample.py --out prof.json --threads 4 -- \
-        python3 runner/run_perf_rounds.py --task tasks/audio_asr_prep.json --engine daft_ray \
+        python3 runner/run_perf_rounds.py --task tasks/pipeline_text_fineweb_minhash_lsh_v1.json --engine daft_ray \
             --out_dir $OUT --cluster_profile '{"ray_num_cpus":4,"dj_np":4}' --rounds 3
 
 输出 prof.json:duration / cpu_pct(mean,peak) / cores_busy(=cpu_pct/100) / rss_peak_mb /

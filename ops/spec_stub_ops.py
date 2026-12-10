@@ -88,14 +88,6 @@ def dj_pdf_table_extract(text: str, **_: object) -> str:
     return str(text) + " table_stub"
 
 
-def dj_ad_sensor_align(path: str, **_: object) -> str:
-    return f"{path} ad_aligned_stub"
-
-
-def dj_ad_index(path: str, **_: object) -> str:
-    return f"{path} ad_index_stub"
-
-
 MapperFn = Callable[[str], str]
 FilterFn = Callable[[str], bool]
 
@@ -107,8 +99,6 @@ SPEC_STUB_MAPPER_REGISTRY: dict[str, MapperFn] = {
     "pdf_parse_mapper": dj_pdf_parse,
     "pdf_ocr_mapper": dj_pdf_ocr,
     "pdf_table_extract_mapper": dj_pdf_table_extract,
-    "ad_sensor_align_mapper": dj_ad_sensor_align,
-    "ad_index_mapper": dj_ad_index,
 }
 
 SPEC_STUB_FILTER_REGISTRY: dict[str, FilterFn] = {

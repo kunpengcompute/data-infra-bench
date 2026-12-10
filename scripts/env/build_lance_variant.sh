@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 从源码构建向量检索验收的一个 Lance 版本（V0 / V1 / V2，见 configs/lance_vector_search.json），装进独立 venv。
+# 从源码构建向量检索使用的 Lance 版本（默认配置为 V0，其他版本通过 VECTOR_BUILD_CONFIG 提供），装进独立 venv。
 #
 # 用法：
 #   bash scripts/env/build_lance_variant.sh <LABEL> <VENV_DIR> [--dry-run | --info-only]
@@ -27,7 +27,7 @@ LANCE_RUSTFLAGS=${LANCE_RUSTFLAGS:-}
 read -r -a PIP_EXTRA <<< "${PIP_ARGS:-}"
 
 # 派生版本（如 V2 = V1 的提交 + cherry-pick SVE 提交）：base_build 给出基线版本，cherry_pick 依次应用
-read -r URL COMMIT PICKS < <("$BASE_PYTHON" - "$REPO_ROOT/configs/lance_vector_search.json" "$LABEL" <<'PY'
+read -r URL COMMIT PICKS < <("$BASE_PYTHON" - "${VECTOR_BUILD_CONFIG:-$REPO_ROOT/configs/lance_vector_search.json}" "$LABEL" <<'PY'
 import json, sys
 builds = json.load(open(sys.argv[1]))["builds"]
 b = builds.get(sys.argv[2])

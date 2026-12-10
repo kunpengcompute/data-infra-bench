@@ -27,8 +27,8 @@ ROOT = Path(__file__).resolve().parents[1]
     ("segment", 0.25, 5, 1, 6, "ok"),
 ])
 def test_original_and_processed_duration_boundaries(tmp_path, monkeypatch, scope, original, processed, low, high, status):
-    task = json.loads((ROOT / "tasks/video_scene_split_etl.json").read_text())
-    task["pipeline"][3]["params"] = {"min_duration": low, "max_duration": high}
+    task = json.loads((ROOT / "tasks/video_scene_split_etl_v1.json").read_text())
+    next(step for step in task["pipeline"] if step["dj_ops"] == "video_duration_filter")["params"] = {"min_duration": low, "max_duration": high}
     prepared, encoded = [], []
 
     def probe(path):

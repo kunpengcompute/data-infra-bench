@@ -1,41 +1,23 @@
 {
-  "_ruling": "历史 14 条分层，保留作既有基线与回归分类，不是当前启用清单。当前只启用 primary_review.json 的七条业务，统一 run_primary_pipeline.py 启动；AD 视频入湖与 dataloader 只是内部阶段。历史 core/parity/engine_best/legacy_debug 合同不据此改写。",
   "core_business": [
-    "pipeline_text_fineweb_full_min",
-    "text_corpus_minhash_dedup",
-    "pipeline_text_vectorize_full_min",
-    "audio_asr_prep_canonical",
-    "video_clip_etl_canonical",
-    "video_scene_split_etl",
-    "video_vectorize_cpu",
-    "image_laion_clean_canonical",
-    "image_coco_audit",
-    "pipeline_pdf_full_min",
-    "pipeline_ad_nuscenes_min"
-  ],
-  "framework_parity": [
-    "text_anti_join_test"
+    "pipeline_text_fineweb_minhash_lsh_v1",
+    "audio_asr_prep_canonical_v1",
+    "video_scene_split_etl_v1",
+    "pipeline_pdf_full_min_v1"
   ],
   "engine_best": [
-    "pipeline_image_full_min",
-    "pipeline_video_full_min"
+    "pipeline_image_full_min_v2"
   ],
-  "legacy_debug_prefixes": [
-    "text_web_clean",
-    "text_db_pipeline",
-    "video_db_pipeline"
+  "framework_parity": [],
+  "specialized": [
+    "pipeline_ad_video",
+    "pipeline_lance_vector_search_v1"
   ],
-  "_deep_extension_note": "Core 外深度扩展链（不属 14 条四分层，不进 CPU 正式表计数）；golden 用 --core-set deep_extension 单独验。",
   "deep_extension": [
-    "pipeline_ad_nuscenes_deep",
-    "pipeline_ad_hardcase_nuscenes",
     "pipeline_ad_video",
     "pipeline_ad_video_rosbag_ingest",
-    "pipeline_ad_video_gop_dataloader",
-    "pipeline_ad_hardcase_video"
+    "pipeline_ad_video_gop_dataloader"
   ],
-  "_divergent_candidate_note": "结果有分歧的 benchmark 候选（不属 14 条四分层，不进严格双引擎一致的正式矩阵）：两引擎同参数同输入，但实现口径无法逐位对齐（如原生 Daft MinHash 与 DJ 哈希族不同），只比行数/按 ID 期望与耗时；golden 用 --core-set divergent_candidate 单独验。",
-  "divergent_candidate": ["pipeline_text_fineweb_minhash_lsh"],
-  "_candidate_extension_note": "显式候选（不属 14 条四分层、不进 CPU 正式表，不进 benchmark_spec 的正式层）：改变工作量的版本化实现，旧任务原样保留；golden 用 --core-set candidate_extension 单独验。",
-  "candidate_extension": ["pipeline_ad_hardcase_core", "pipeline_ad_hardcase_query"]
+  "divergent_candidate": [],
+  "legacy_debug_prefixes": []
 }

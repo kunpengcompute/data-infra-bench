@@ -218,5 +218,5 @@ RC=$?
 echo "[rebuild-xarch] 完成。跑 collect："
 echo "  export PY=$CONDA_BASE/envs/$ENV_NAME/bin/python   # 若 env 名非默认 xarch 或未激活"
 echo "  export VOLC_INPUT_ROW_CAP=2000"
-echo "  bash scripts/pipelines/collect_d4_facts.sh"
+echo "  python scripts/pipelines/run_primary_pipeline.py --help"
 exit $RC

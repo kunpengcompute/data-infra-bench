@@ -7,7 +7,7 @@
 用法::
 
     python scripts/pipelines/run_two_layer_video_segments.py \\
-        --task tasks/video_scene_split_etl.json \\
+        --task tasks/video_scene_split_etl_v1.json \\
         --objects-lance $DE/fixtures/canonical/msrvtt_video.lance \\
         --segments-out  $OUT/two_layer/msrvtt_video_segments.lance
 

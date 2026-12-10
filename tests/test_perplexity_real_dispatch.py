@@ -34,6 +34,6 @@ def test_perplexity_env_override_forces_stub(monkeypatch):
 def test_all_core_ops_cleared_from_stub():
     # D2 收口完成：全部 core 算子非 stub（含 pdf_ocr，poppler/tesseract 已装）
     stubs = find_stub_ops(["perplexity_filter", "bge_vectorize_mapper", "pdf_parse_mapper",
-                           "pdf_table_extract_mapper", "ad_sensor_align_mapper", "ad_index_mapper",
+                           "pdf_table_extract_mapper",
                            "pdf_ocr_mapper"])
     assert stubs == []

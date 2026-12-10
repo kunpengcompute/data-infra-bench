@@ -92,28 +92,6 @@ OP_SOURCE_POLICY: dict[str, OpSource] = {
     "pdf_parse_mapper": _p("udf", "missing", None),                 # D2 收口：pdfplumber 真抽正文，缺库 loud fail
     "pdf_ocr_mapper": _p("udf", "missing", None),                   # D2 收口：pdf2image+tesseract 真 OCR（poppler/tesseract 已装，缺库 loud fail）
     "pdf_table_extract_mapper": _p("udf", "missing", None),         # D2 收口：pdfplumber 真抽表格+装配文本，缺库 loud fail
-    # ---- ad（DJ 无对应，Daft-only）----
-    "ad_sensor_align_mapper": _p("udf", "missing", None),           # D2 收口：真 nuScenes metadata 对齐，缺数据 loud fail
-    "ad_index_mapper": _p("udf", "missing", None),                  # D2 收口：真样本索引 + 文件存在校验
-    # ---- ad hardcase A–I（runner/ad_hardcase.py；DJ 无对应，Daft-only）----
-    "nusc_manifest_read": _p("native", "missing", None),              # A：Daft read_json 冻结 manifest + 窄列
-    "nusc_sensor_index_build": _p("dataflow", "missing", None),       # B：sample_data⋈calibrated_sensor⋈sensor⋈ego_pose → Lance 索引
-    "ad_index_lookup_join": _p("dataflow", "missing", None),          # C：LAS 样本索引对齐；hardcase 默认走同语义原生实现（PR #5）
-    "sensor_time_align": _p("native", "missing", None),               # C：与同 sample LIDAR_TOP 关键帧时差
-    "sensor_file_health": _p("native", "missing", None),              # D：存在/字节数/格式头（原生 when 链；stat+文件头小 UDF 在 C）
-    "sensor_quality_dedup": _p("native", "missing", None),            # D：when 链失败码 + sample_data_token 去重
-    "annotation_quality_dedup": _p("native", "missing", None),        # D：七路完整性 + ann_token 去重 + 质量状态
-    "ego_motion_distance_bearing": _p("native", "missing", None),     # E：偏航角速度/转向/距离/方位原生表达式
-    "ego_in_intersection": _p("native", "missing", None),             # E：包围盒预筛 + 射线法（explode + groupby 奇偶）
-    "box_camera_projection": _p("native", "missing", None),           # E：Daft 表达式，devkit box_in_image 同口径
-    "lidar_box_stats": _p("native", "missing", None),                 # E：字节解码小 UDF + 网格 join/精确判定/groupby 原生
-    "vru_scene_rule_filter": _p("native", "missing", None),           # F：类别 + 距离 + 可见 + 转弯/路口
-    "prev_frame_approach_join": _p("dataflow", "missing", None),      # G：sample.prev + instance_token 自 join
-    "event_description": _p("udf", "missing", None),                  # H：模板描述（与模型推理分开）
-    "vectorize_mapper": _p("udf", "missing", None),                   # H：LAS 文本向量化（真 sentence-transformers）
-    "lance_vector_topk": _p("dataflow", "missing", None),             # I：Lance 向量索引 + Top-K
-    "scene_stats_groupby": _p("dataflow", "missing", None),
-    "camera_frame_thumbnail": _p("native", "missing", None),          # J：download→decode_image→resize→encode_image
     # ---- ad video 入湖 A–E（runner/ad_video_rosbag_ingest.py；DJ 无对应，Daft-only）----
     "rosbag_manifest_read": _p("native", "missing", None),            # A：冻结 bag 清单（计时外逐文件 sha 复核）
     "rosbag_topic_extract": _p("udf", "missing", None),               # B：rosbags 纯 Python 按 bag 解相机 topic → 每帧一行
@@ -143,7 +121,7 @@ OP_SOURCE_POLICY: dict[str, OpSource] = {
     "audio_segment_mapper": _p("udf", "missing", None),                # 按切分规格 ffmpeg 物理切段（DJ 侧另有物理切片对照）
     "lance_vector_index_build": _p("dataflow", "missing", None),       # Lance 原生建索引（被测版本由 --python 选择）
     "lance_vector_search": _p("dataflow", "missing", None),            # Lance 原生检索
-    # ---- 难例挖掘 + 视频取帧联合产线 S2（runner/ad_hardcase_video.py；DJ 无对应）----
+    # ---- 难例挖掘 + 视频取帧联合产线 S2（历史难例流程；DJ 无对应）----
     "hc_event_sample_token_dedup": _p("native", "missing", None),      # S2：hc_events.sample_token distinct（计时外）
     # ---- structured dataflow（DJ 无对应）----
     "anti_join": _p("dataflow", "missing", None),

@@ -90,7 +90,6 @@
   },
   "expected": {
     "output_rows_lte_input_rows": true,
-    "notes": "T1 canonical Lance smoke for audio. Must keep audio_asr_prep file_manifest variant runnable.",
-    "previous_version": "tasks/audio_asr_prep_canonical.json (v0)"
+    "notes": "T1 canonical Lance smoke for audio. Must keep audio_asr_prep file_manifest variant runnable."
   }
 }

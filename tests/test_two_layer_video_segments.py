@@ -272,7 +272,7 @@ def test_frame_sampling_method_guard():
 def test_scene_task_declares_midpoint():
     import json as _j
     from pathlib import Path as _P
-    task = _j.loads((_P(__file__).resolve().parents[1] / "tasks/video_scene_split_etl.json").read_text())
+    task = _j.loads((_P(__file__).resolve().parents[1] / "tasks/video_scene_split_etl_v1.json").read_text())
     fs = [s for s in task["pipeline"] if s.get("dj_ops") == "video_extract_frames_mapper"]
     assert fs and fs[0]["params"]["frame_sampling_method"] in vs._ACCEPTED_FRAME_SAMPLING
 

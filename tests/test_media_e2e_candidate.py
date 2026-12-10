@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def pipeline(modality):
-    task = "video_scene_split_etl" if modality == "video" else "audio_asr_prep_canonical"
+    task = "video_scene_split_etl_v1" if modality == "video" else "audio_asr_prep_canonical_v1"
     return json.loads((ROOT / f"tasks/{task}.json").read_text())["pipeline"]
 
 
@@ -41,7 +41,7 @@ def test_video_candidate_requires_explicit_filter_scope_and_preserves_stage_orde
                                     "--object-partitions", "0"]])
 def test_video_cli_rejects_ambiguous_options_before_execution_or_input(tmp_path, monkeypatch, extra):
     from scripts.pipelines import run_two_layer_video_segments as cli
-    monkeypatch.setattr(sys, "argv", ["video", "--task", "tasks/video_scene_split_etl.json",
+    monkeypatch.setattr(sys, "argv", ["video", "--task", "tasks/video_scene_split_etl_v1.json",
                                       "--segments-out", str(tmp_path / "out"), *extra])
     with pytest.raises(SystemExit) as error:
         cli.main()
@@ -57,7 +57,7 @@ def test_video_cli_rejects_ambiguous_options_before_execution_or_input(tmp_path,
                                    ["--candidate-mode", "observed-v1", "--skip-dj", "--spec", '{"strategy":"fixed_count","count":1}']])
 def test_audio_cli_rejects_ambiguous_options_before_execution_or_input(tmp_path, monkeypatch, extra):
     from scripts.pipelines import run_two_layer_audio as cli
-    monkeypatch.setattr(sys, "argv", ["audio", "--task", "tasks/audio_asr_prep_canonical.json",
+    monkeypatch.setattr(sys, "argv", ["audio", "--task", "tasks/audio_asr_prep_canonical_v1.json",
                                       "--segments-out", str(tmp_path / "out"), "--seg-dir", str(tmp_path / "segments"), *extra])
     with pytest.raises(SystemExit) as error:
         cli.main()

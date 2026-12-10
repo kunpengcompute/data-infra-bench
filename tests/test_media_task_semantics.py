@@ -16,10 +16,8 @@ def _task(name: str) -> dict:
 
 def test_core_media_tasks_declare_equal_partition_budgets():
     expected = {
-        "audio_asr_prep_canonical": 16,
-        "video_scene_split_etl": 16,
-        "video_clip_etl_canonical": 16,
-        "pipeline_video_full_min": 4,
+        "audio_asr_prep_canonical_v1": 16,
+        "video_scene_split_etl_v1": 16,
     }
     for name, n in expected.items():
         override = _task(name)["engine_overrides"]
@@ -27,22 +25,22 @@ def test_core_media_tasks_declare_equal_partition_budgets():
 
 
 def test_core_media_filters_avoid_dj_ignored_output_options():
-    audio = _task("audio_asr_prep_canonical")["pipeline"][0]["params"]
+    audio = _task("audio_asr_prep_canonical_v1")["pipeline"][0]["params"]
     assert audio == {
         "filter_name": "aformat",
         "filter_kwargs": {"sample_rates": 16000, "channel_layouts": "mono"},
     }
-    for name in ("video_scene_split_etl", "video_clip_etl_canonical", "pipeline_video_full_min"):
+    for name in ("video_scene_split_etl_v1",):
         assert _task(name)["pipeline"][0]["params"] == {"filter_name": "null", "filter_kwargs": {}}
 
 
-def test_single_layer_media_routes_to_active_object_partition_policy():
-    task = _task("video_clip_etl_canonical")
+def test_video_routes_to_active_object_partition_policy():
+    task = _task("video_scene_split_etl_v1")
     shadow = parallelism_shadow(task, task["engine_overrides"], "daft_ray", "x86_64")
     rec = shadow["recommended"]
     assert rec["axis"] == "into_partitions"
     assert rec["rule_id"] == "object_partitions_media_v1"
-    assert rec["value"] == 16
+    assert rec["value"] == 4
 
 
 def test_every_wrapped_ffmpeg_step_is_runnable_by_dj():

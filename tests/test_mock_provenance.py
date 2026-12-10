@@ -92,14 +92,14 @@ def test_mock_manifest_pure_real_chain_has_no_mock():
     assert man["has_mock"] is False and man["mock_version"] is None and man["ops"] == []
 
 
-def test_engine_best_tasks_cover_all_five_mock_ops():
+def test_image_task_records_all_three_mock_ops():
     # 两条 engine_best 任务的 pipeline 合起来必须覆盖全部 5 个 mock 环节(端到端可验)
     import json
     from registry import step_dj_ops
     covered = set()
-    for tid in ("pipeline_image_full_min", "pipeline_video_full_min"):
+    for tid in ("pipeline_image_full_min_v2",):
         t = json.load(open(f"tasks/{tid}.json"))
         man = mp.mock_manifest([step_dj_ops(s) for s in t["pipeline"]])
         assert man["has_mock"] is True
         covered |= {o["dj_ops"] for o in man["ops"]}
-    assert covered == set(mp.MOCK_OP_MODELS)
+    assert covered == {"image_aesthetics_filter", "image_text_similarity_filter", "image_clip_vectorize_mapper"}

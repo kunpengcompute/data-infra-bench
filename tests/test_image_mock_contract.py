@@ -64,9 +64,9 @@ def test_clip_vector_fn_keys_by_root_relative_id(tmp_path, monkeypatch):
 
 
 def test_manifest_reports_contract_from_step_params():
-    v0 = json.loads((REPO / "tasks/pipeline_image_full_min.json").read_text())["pipeline"]
-    v1 = json.loads((REPO / "tasks/pipeline_image_full_min_v1.json").read_text())["pipeline"]
-    m0, m1 = mp.mock_manifest(v0), mp.mock_manifest(v1)
+    v1 = json.loads((REPO / "tasks/pipeline_image_full_min_v2.json").read_text())["pipeline"]
+    old_clip = {"dj_ops": "image_clip_vectorize_mapper", "params": {"emit_vector": False}}
+    m0, m1 = mp.mock_manifest([old_clip]), mp.mock_manifest(v1)
     clip0 = next(o for o in m0["ops"] if o["dj_ops"] == "image_clip_vectorize_mapper")
     clip1 = next(o for o in m1["ops"] if o["dj_ops"] == "image_clip_vectorize_mapper")
     assert clip0["contract_ok"] is False and m0["contract_ok"] is False    # v0 字符串占位如实记为不符
@@ -76,14 +76,6 @@ def test_manifest_reports_contract_from_step_params():
         "image_aesthetics_filter", "image_text_similarity_filter", "image_clip_vectorize_mapper"}
 
 
-def test_v1_changes_only_gpu_mock_steps_and_output_keys():
-    v0 = json.loads((REPO / "tasks/pipeline_image_full_min.json").read_text())
-    v1 = json.loads((REPO / "tasks/pipeline_image_full_min_v1.json").read_text())
-    assert [s["dj_ops"] for s in v0["pipeline"]] == [s["dj_ops"] for s in v1["pipeline"]]
-    for s0, s1 in zip(v0["pipeline"], v1["pipeline"]):
-        if s0["dj_ops"] not in ("image_clip_vectorize_mapper", "write_lance"):
-            assert s0 == s1                                  # CPU 步骤与另两个 Mock 不变
-    assert v1["input"]["id_field"] == "sample_id"
 
 
 def test_download_mapper_is_real_cpu_op_not_stub():

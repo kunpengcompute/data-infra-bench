@@ -82,14 +82,11 @@ def test_golden_contract_enforces_id_expectations():
     assert any("无法按 ID 核对" in e for e in check_golden(contract, base))
 
 
-def test_candidate_is_registered_outside_the_strict_matrix():
-    cls = json.loads((ROOT / "configs/pipeline_classification.json").read_text(encoding="utf-8"))
-    assert cls["divergent_candidate"] == ["pipeline_text_fineweb_minhash_lsh"]
-    strict = set(cls["core_business"]) | set(cls["framework_parity"]) | set(cls["engine_best"])
-    assert "pipeline_text_fineweb_minhash_lsh" not in strict
-    golden = json.loads((ROOT / "configs/golden_acceptance.json").read_text(encoding="utf-8"))
-    from scripts.validation.check_golden_acceptance import build_contract
-    assert validate_contract(build_contract(golden, "pipeline_text_fineweb_minhash_lsh")) == []
+def test_public_text_contract_reads_the_declared_sink():
+    name = "pipeline_text_fineweb_minhash_lsh_v1"
+    task = json.loads((ROOT / "tasks" / f"{name}.json").read_text())
+    golden = json.loads((ROOT / "configs/golden_acceptance.json").read_text())
+    assert golden["pipelines"][name]["lance_outputs"] == [task["pipeline"][-1]["params"]["output_uri"]]
 
 
 def _fixture_files(tmp_path, kept=(0,), dropped=(1,)):

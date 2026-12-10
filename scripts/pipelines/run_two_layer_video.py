@@ -8,7 +8,7 @@
 用法::
 
     python scripts/pipelines/run_two_layer_video.py \\
-        --task tasks/video_vectorize_cpu.json \\
+        --task "$CUSTOM_VIDEO_TASK" \\
         --objects-lance $DE/fixtures/canonical/msrvtt_video.lance \\
         --segments-out  $DE/fixtures/canonical/msrvtt_video_frames.lance \\
         --spec '{"strategy":"keyframe"}' --frame-height 224 --frame-width 224
