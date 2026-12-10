@@ -153,7 +153,7 @@ python3 scripts/validation/check_golden_acceptance.py
 
 ### 4.3 链路冒烟
 
-准备[当前业务输入](../data/PRIMARY7_DATASETS.md)后，按[操作手册](USER_MANUAL.md)运行 smoke 档，检查结果、失败计数和输出数据。向量检索使用其独立环境。
+准备[当前业务输入](../data/PRIMARY7_DATASETS.md)后，按[运行说明](NATIVE_EXECUTION.md)运行 smoke 档，检查结果、失败计数和输出数据。向量检索使用其独立环境。
 
 ## 5. 常见问题
 

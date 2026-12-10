@@ -408,7 +408,7 @@ def run_datajuicer_native(
     if jsonl_path is None or not Path(jsonl_path).is_file():
         raise FileNotFoundError(
             "datajuicer_native requires JSONL mirror. "
-            "Run scripts/data/build_lance_fixture.py or set input.jsonl_mirror."
+            "Prepare input with scripts/data/primary7_datasets.py or supply input.jsonl_mirror."
         )
 
     # 媒体 pipeline：用 DJ 多模态键（videos/audios），text_keys 退回默认 'text'

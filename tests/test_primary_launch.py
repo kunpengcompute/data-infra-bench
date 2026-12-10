@@ -327,17 +327,17 @@ def test_tuning_rewrites_only_whitelisted_scheduling_knobs(tmp_path, capsys):
     assert command[command.index("--udf-concurrency") + 1] == "168"          # untouched knob keeps the profile value
     assert plan["thread_env"]["LANCE_CPU_THREADS"] == "80" and plan["tuning"]["args"]["object-partitions"] == 320
     text = _plan(capsys, "text", {"profile": {"into_partitions": 160, "fuse_mappers": True},
-                                  "env": {"VOLC_DEDUP_NATIVE_PROPAGATION": 1, "VOLC_DEDUP_NATIVE_THREADS": 80}}, tmp_path)
+                                  "env": {"VOLC_UDF_CONCURRENCY": 20}}, tmp_path)
     profile = json.loads(text["command"][text["command"].index("--cluster_profile") + 1])
     assert profile["into_partitions"] == 160 and profile["fuse_mappers"] is True and profile["ray_num_cpus"] == 168
 
 
 def test_tuning_env_reaches_the_child_and_thread_knobs_reach_the_receipt_check():
     budget = P.execution_budget("cross_arch")
-    tuning = P.load_tuning("text", {"env": {"VOLC_DEDUP_NATIVE_PROPAGATION": 1, "LANCE_CPU_THREADS": 40}}, budget)
+    tuning = P.load_tuning("text", {"env": {"VOLC_UDF_CONCURRENCY": 12, "LANCE_CPU_THREADS": 40}}, budget)
     P.apply_tuning(["python", "--cluster_profile", "{}"], "text", tuning, budget)
-    env = P.execution_env(budget, {"VOLC_DEDUP_NATIVE_PROPAGATION": "0", "PATH": "/bin"})
-    assert env["VOLC_DEDUP_NATIVE_PROPAGATION"] == "1" and env["LANCE_CPU_THREADS"] == "40"
+    env = P.execution_env(budget, {"VOLC_UDF_CONCURRENCY": "3", "PATH": "/bin"})
+    assert env["VOLC_UDF_CONCURRENCY"] == "12" and env["LANCE_CPU_THREADS"] == "40"
     assert budget["thread_env"]["LANCE_CPU_THREADS"] == "40"            # verify_runtime_receipts compares this
 
 

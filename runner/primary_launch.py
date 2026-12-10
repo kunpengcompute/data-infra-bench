@@ -34,7 +34,7 @@ _GENERIC_ENV = {"VOLC_UDF_CONCURRENCY": _INT, "VOLC_UDF_USE_PROCESS": _BOOL01, "
                 "VOLC_UDF_BATCH_SIZE": _INT, **_LANCE_ENV, **_DAFT_THREAD_ENV}
 TUNABLE = {
     "text": {"profile": {"into_partitions": _INT, "fuse_mappers": "bool"},
-             "env": {**_GENERIC_ENV, "VOLC_DEDUP_NATIVE_PROPAGATION": _BOOL01, "VOLC_DEDUP_NATIVE_THREADS": _INT},
+             "env": _GENERIC_ENV,
              "args": {}},
     "image": {"profile": {"into_partitions": _INT, "fuse_mappers": "bool"}, "env": dict(_GENERIC_ENV), "args": {}},
     "audio": {"profile": {}, "env": {**_LANCE_ENV, **_DAFT_THREAD_ENV},
@@ -50,7 +50,7 @@ TUNABLE = {
     "vector": {"profile": {}, "env": {}, "args": {}},
 }
 # Knobs that size an actor or thread pool inside the job; they may not exceed the job's CPU budget.
-_BUDGET_CAPPED = {"VOLC_UDF_CONCURRENCY", "VOLC_DEDUP_NATIVE_THREADS", "LANCE_CPU_THREADS", "udf-concurrency",
+_BUDGET_CAPPED = {"VOLC_UDF_CONCURRENCY", "LANCE_CPU_THREADS", "udf-concurrency",
                   "build-workers", *DAFT_NATIVE_THREAD_ENV}
 
 
@@ -125,14 +125,14 @@ def load_inventory():
     return json.loads((ROOT / "configs/pipelines/primary_review.json").read_text())["pipelines"]
 
 
-LEGACY_PDF_MANIFEST = "configs/pdf_fixture_manifest.jsonl"
-
-
 def pdf_manifest_for(task_path):
-    """PDF deep-entry manifest: the task's fixed `deep_entry.manifest` (data-root relative), else the legacy registry."""
+    """Resolve the manifest declared by a PDF task."""
     task = json.loads(Path(task_path).read_text(encoding="utf-8"))
     manifest = (task.get("deep_entry") or {}).get("manifest")
-    return manifest or LEGACY_PDF_MANIFEST
+    manifest = manifest or (task.get("input") or {}).get("manifest_path")
+    if not manifest:
+        raise ValueError("PDF task requires a declared manifest or --pdf-manifest")
+    return manifest
 
 
 def task_mock_provenance(row):
@@ -235,7 +235,7 @@ def command_for(row, args, budget):
         if args.objects_lance:
             command += ["--objects-lance", str(args.objects_lance.resolve())]
         if kind == "audio":
-            command += ["--seg-dir", str(out / "clips"), "--skip-dj", "--json-out", str(out / "metrics.json")]
+            command += ["--seg-dir", str(out / "clips"), "--json-out", str(out / "metrics.json")]
         else:
             command += ["--frame-partitions", cpus, "--frames-out", str(out / "frames.lance"),
                         "--failures-out", str(out / "frame_failures.lance"), "--json-out", str(out / "metrics.json")]

@@ -1,6 +1,6 @@
 """AD 视频取帧两条 pipeline 的共用件。
 
-- 分档：configs/ad_video_tiers.json（s0 自带 scene 清单；s10/s100/all 复用 AD hardcase 已提交分档）
+- 分档：configs/ad_video_tiers.json（s0 自带 scene 清单；s10/s100/all 复用 nuScenes 固定场景分档）
 - H.265 Annex-B 解析：NAL 切分、按帧（access unit）切分、NAL 类型判定
 - rosbag 消息类型：foxglove_msgs/CompressedVideo（format=h265，一条消息恰好一帧，关键帧带 VPS/SPS/PPS）
 - 冻结：bag 清单 rollup
@@ -59,10 +59,6 @@ def topic_for(channel: str) -> str:
 
 
 # ---------------------------------------------------------------- 分档
-def _names_sha256(names: list[str]) -> str:
-    return hashlib.sha256("\n".join(names).encode()).hexdigest()
-
-
 def video_profile_spec(cfg: dict[str, Any], profile: str) -> dict[str, Any]:
     """视频处理设置档 → {encoder, output_pixel_format}；rgb24 用顶层 encoder（既有主线）。"""
     if profile == DEFAULT_PIXEL_FORMAT:
@@ -79,6 +75,8 @@ def load_video_tier(cfg_path: str | Path, tier: str, version: str = "v1.0-trainv
     """tier → {tier, names, names_sha256, bag_rollup_sha256, encoder, cameras, video_profile, output_pixel_format}；
     清单被改动即拒绝。非 rgb24 档的冻结 rollup 取分档下 profiles.<档>，两档 bag 不混用。"""
     cfg_path = Path(cfg_path)
+    from runner.nusc_scope import scene_names_sha256
+
     cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
     vp = video_profile_spec(cfg, profile)
     tiers = cfg.get("tiers") or {}
@@ -87,7 +85,7 @@ def load_video_tier(cfg_path: str | Path, tier: str, version: str = "v1.0-trainv
     t = tiers[tier]
     if "scene_names" in t:
         names = list(t["scene_names"])
-        if len(set(names)) != len(names) or _names_sha256(names) != t["names_sha256"]:
+        if len(set(names)) != len(names) or scene_names_sha256(names) != t["names_sha256"]:
             raise ValueError(f"{cfg_path} 分档 {tier} 的 scene 清单与 names_sha256 不符（被改动？）")
         names_sha = t["names_sha256"]
     else:

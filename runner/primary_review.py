@@ -25,7 +25,7 @@ def validate_inventory(value: dict, root: Path = ROOT) -> list[str]:
             path = Path(row.get(key, ""))
             if path.is_absolute() or ".." in path.parts or not path.parts or not (root / path).is_file():
                 errors.append(f"{label}: invalid {key} path")
-        for key in ("name", "current_fixture", "target_dataset", "default_implementation", "candidate", "timing"):
+        for key in ("name", "current_fixture", "target_dataset", "default_implementation", "timing"):
             if not isinstance(row.get(key), str) or not row[key].strip():
                 errors.append(f"{label}: missing {key}")
         for key in ("target_connected", "migration_changes_workload"):

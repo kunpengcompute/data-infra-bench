@@ -174,11 +174,14 @@ def test_ads_and_vector_are_not_built_here(tmp_path):
 
 
 def test_launcher_pdf_manifest_comes_from_task(tmp_path):
-    from runner.primary_launch import LEGACY_PDF_MANIFEST, pdf_manifest_for
+    from runner.primary_launch import pdf_manifest_for
     assert pdf_manifest_for(REPO / "tasks/pipeline_pdf_full_min_v1.json") == "fixtures/primary7/pdfa_eng_pdf_manifest.jsonl"
     legacy = tmp_path / "legacy.json"
     legacy.write_text("{}")
-    assert pdf_manifest_for(legacy) == LEGACY_PDF_MANIFEST
+    with pytest.raises(ValueError, match="declared manifest"):
+        pdf_manifest_for(legacy)
+    legacy.write_text(json.dumps({"input": {"manifest_path": "inputs/pdf.jsonl"}}))
+    assert pdf_manifest_for(legacy) == "inputs/pdf.jsonl"
 
 
 def test_vector_v1_builds_in_tier_b_and_searches_only_r1():

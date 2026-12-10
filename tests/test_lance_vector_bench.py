@@ -496,16 +496,6 @@ def test_report_rejects_short_end_to_end_results():
 # 版本编排
 # ---------------------------------------------------------------------------
 
-def test_plan_steps_follow_comparison_design():
-    b = CFG["builds"]
-    py = {"V0": "p0", "V1": "p1", "V2": "p2"}
-    rq = {"pca_dimension": None}
-    pca = {"pca_dimension": 256}
-    m950, m9654 = CFG["machines"]["kunpeng950"]["builds"], CFG["machines"]["epyc9654"]["builds"]
-    assert vrun.plan_steps(m950, b, py, rq) == [("V0", ["V0"]), ("V1", ["V1", "V2"])]
-    assert vrun.plan_steps(m950, b, py, pca) == [("V1", ["V1", "V2"])]
-    assert vrun.plan_steps(m9654, b, py, rq) == [("V0", ["V0"]), ("V1", ["V1"])]
-    assert vrun.plan_steps(m950, b, {"V0": "p0"}, pca) == []
 
 
 def test_index_configs_cover_matrix():
@@ -519,15 +509,6 @@ def _full_sha(s: str) -> bool:
     return len(s) == 40 and all(ch in "0123456789abcdef" for ch in s)
 
 
-def test_builds_pin_full_commits():
-    for label, b in CFG["builds"].items():
-        if b.get("base_build"):
-            assert b["base_build"] in CFG["builds"] and b["cherry_pick"], label
-            assert all(_full_sha(p) for p in b["cherry_pick"]), label
-        else:
-            assert _full_sha(b["commit"]), label
-    v2 = CFG["builds"]["V2"]
-    assert (v2["base_build"], v2["query_only_reuses"]) == ("V1", "V1")
 
 
 # ---------------------------------------------------------------------------
@@ -576,22 +557,6 @@ def test_run_limited_refuses_without_cgroup_unless_allowed(monkeypatch):
     assert r["status"] == "ok" and r["limit"] == "none"
 
 
-def test_build_script_dry_run(tmp_path, monkeypatch):
-    variants = tmp_path / "variants.json"
-    variants.write_text(json.dumps(CFG))
-    monkeypatch.setenv("VECTOR_BUILD_CONFIG", str(variants))
-    r = subprocess.run(["bash", str(ROOT / "scripts/env/build_lance_variant.sh"), "V1", str(tmp_path / "venv"),
-                        "--dry-run"], capture_output=True, text=True, env={**os.environ, "SRC_ROOT": str(tmp_path)})
-    assert r.returncode == 0, r.stderr
-    assert CFG["builds"]["V1"]["commit"] in r.stdout and "maturin build --release" in r.stdout
-    r2 = subprocess.run(["bash", str(ROOT / "scripts/env/build_lance_variant.sh"), "V2", str(tmp_path / "venv2"),
-                         "--dry-run"], capture_output=True, text=True, env={**os.environ, "SRC_ROOT": str(tmp_path)})
-    assert r2.returncode == 0, r2.stderr
-    assert CFG["builds"]["V1"]["commit"] in r2.stdout                     # 基线取 V1 的提交
-    assert f"cherry-pick {CFG['builds']['V2']['cherry_pick'][0]}" in r2.stdout
-    bad = subprocess.run(["bash", str(ROOT / "scripts/env/build_lance_variant.sh"), "VX", str(tmp_path / "v"),
-                          "--dry-run"], capture_output=True, text=True)
-    assert bad.returncode != 0
 
 
 # ---------------------------------------------------------------------------
@@ -1017,3 +982,15 @@ def test_pilot_declares_the_formal_operators_and_tiers():
     formal = json.loads((tasks / "pipeline_lance_vector_search_v1.json").read_text(encoding="utf-8"))
     assert pilot["pipeline"] == formal["pipeline"]
     assert (pilot["tiers"], pilot["build_tier"]) == (formal["tiers"], formal["build_tier"]) == (["R1"], "B")
+
+
+def test_public_v0_build_uses_the_pinned_commit(tmp_path, monkeypatch):
+    monkeypatch.delenv("VECTOR_BUILD_CONFIG", raising=False)
+    commit = CFG["builds"]["V0"]["commit"]
+    assert _full_sha(commit)
+    result = subprocess.run(
+        ["bash", str(ROOT / "scripts/env/build_lance_variant.sh"), "V0", str(tmp_path / "venv"), "--dry-run"],
+        capture_output=True, text=True, env={**os.environ, "SRC_ROOT": str(tmp_path)},
+    )
+    assert result.returncode == 0, result.stderr
+    assert commit in result.stdout and "maturin build --release" in result.stdout

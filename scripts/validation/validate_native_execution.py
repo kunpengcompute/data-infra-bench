@@ -94,7 +94,6 @@ def main():
         texts = [" ".join("alpha"+str(i) for i in range(20))]*2 + [" ".join("beta"+str(i) for i in range(20))]
         uri = str(out/"minhash-input.lance")
         lance.write_dataset(pa.table({"text": texts, "source_doc_id": [0, 1, 2]}), uri)
-        os.environ.pop("VOLC_DEDUP_NATIVE_PROPAGATION", None)
         results["minhash"] = run_daft_text_pipeline(
             {"kind": "lance", "field": "text", "id_field": "source_doc_id", "lance_path": uri, "rows": 3},
             [{"dj_ops": "document_minhash_deduplicator", "params": {"window_size": 5,

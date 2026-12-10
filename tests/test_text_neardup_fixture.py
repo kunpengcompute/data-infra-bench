@@ -8,54 +8,8 @@ import pytest
 
 from runner.golden_acceptance import check_golden, validate_contract
 from runner.id_expectations import compare_kept_ids
-from scripts.data.build_text_neardup_fixture import build_rows, jaccard, pick_originals, shingles
 
 ROOT = Path(__file__).parents[1]
-
-
-def _doc(prefix: str, n: int = 250) -> str:
-    return " ".join(f"{prefix}{i}" for i in range(n))
-
-
-def _build(seed: int = 7):
-    originals = [_doc(f"w{k}_") for k in range(12)]
-    return build_rows(originals, clusters=4, seed=seed, min_variant_jaccard=0.93)
-
-
-def test_rows_ids_and_expectations_are_consistent():
-    rows, exp = _build()
-    assert [r["source_doc_id"] for r in rows] == list(range(len(rows)))       # frozen, dense, in row order
-    assert len(rows) == 12 + 4 * 4
-    assert exp["kinds"] == {"original": 12, "exact": 4, "spacing": 4, "one_word": 4, "chain": 4}
-    for c in exp["clusters"]:
-        assert len(c["member_ids"]) == 5 and c["expected_kept"] == min(c["member_ids"])
-    kept, dropped = set(exp["expected_kept_ids"]), set(exp["expected_dropped_ids"])
-    assert not kept & dropped and kept | dropped == set(range(len(rows)))
-    assert len(kept) == 12 and len(dropped) == 16
-
-
-def test_build_is_deterministic_and_variants_stay_far_from_threshold():
-    a, b = _build(seed=7), _build(seed=7)
-    assert a == b
-    rows, _ = a
-    by_group: dict[str, list[dict]] = {}
-    for r in rows:
-        if r["_group"]:
-            by_group.setdefault(r["_group"], []).append(r)
-    for members in by_group.values():
-        orig = next(r for r in members if r["_kind"] == "original")
-        for r in members:
-            if r["_kind"] in ("exact", "spacing", "one_word"):
-                assert jaccard(shingles(r["text"]), shingles(orig["text"])) >= 0.93
-
-
-def test_originals_with_natural_near_duplicates_are_excluded():
-    base = _doc("x")
-    texts = [base, base.replace("x10 ", "zz "), _doc("y"), "short text"]
-    picked = pick_originals(texts, n=2, min_words=200, max_jaccard=0.3)
-    assert picked == [base, _doc("y")]
-    with pytest.raises(ValueError, match="only 2 qualifying"):
-        pick_originals(texts, n=3, min_words=200, max_jaccard=0.3)
 
 
 def test_compare_kept_ids_reports_each_kind_of_mismatch():

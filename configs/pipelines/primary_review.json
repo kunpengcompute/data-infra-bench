@@ -14,7 +14,6 @@
       "target_dataset": "FineWeb-Edu (HuggingFaceFW/fineweb-edu), about 5.84 TB",
       "target_connected": false,
       "default_implementation": "Daft UDF/official DJ adapters plus native MinHash, 64 permutations, 8 bands; separate DJ executor",
-      "candidate": "runner.text_alignment_candidate: explicit DJ clean/exact-dedup/chunk stage; not a full TXT-02 replacement",
       "timing": "Daft write_lance depends on include_write_lance_in_elapsed/profile; DJ export and later Lance conversion have different boundaries",
       "verified": [
         "Historical frozen expected-ID fixture",
@@ -39,11 +38,9 @@
       "target_dataset": "Open-Sora-Plan v1.1.0 pixabay_v2_tar (LanguageBind/Open-Sora-Plan-v1.1.0)",
       "target_connected": false,
       "default_implementation": "FFmpeg/PyAV UDF; object filters precede scene and duration fanout",
-      "candidate": "run_two_layer_video_segments.py --candidate-mode source-v1: preprocessing, physical scenes, duration subdivision and representative frames; explicit duration-filter scope",
       "timing": "Object preprocessing, physical scene/4-second splitting, representative-frame extraction and writes; record actual runner options",
       "verified": [
         "Existing physical segment machinery",
-        "Explicit source-v1 candidate: real 6-second two-scene input to 3 segments and 3 frames under 2-CPU Ray",
         "Original/processed duration boundary tests; source filtering only once",
         "2026-11-19 dev box: fixed input built from real upstream samples (format check, not scale)"
       ],
@@ -66,7 +63,6 @@
       "target_dataset": "WebVision 2.0 benchmark, about 1.28 TB",
       "target_connected": false,
       "default_implementation": "CPU UDF, aHash dedup, three approved model placeholders (mock.v1; CLIP emits fixed_size_list<float>[512]; output keeps sample_id); partial native expressions",
-      "candidate": "runner.media_quality_candidate: image quality metrics; Binary passthrough compatibility fixed",
       "timing": "Pipeline materialization and optional Lance sink follow the selected timing profile",
       "verified": [
         "CPU/mock scope agreed; not real CLIP inference",
@@ -90,12 +86,10 @@
       "current_fixture": "fixtures/primary7/common_voice_22_0_audio.lance (Common Voice 22.0 tars via scripts/data/primary7_datasets.py build audio)",
       "target_dataset": "fsicoli/common_voice_22_0; all languages/all subsets (PM selection)",
       "target_connected": false,
-      "default_implementation": "FFmpeg preparation and shared physical fanout; sequential comparator is not DJ executor; astats SNR proxy",
-      "candidate": "run_two_layer_audio.py --candidate-mode observed-v1: complete preparation and physical fanout with source provenance/error counts; no ASR model and no Common Voice integration claimed",
-      "timing": "Shared object stage once, followed by separately measured fanout; not two independent DJ/Daft end-to-end runs",
+      "default_implementation": "Daft/Ray FFmpeg preparation and physical slicing with the declared audio filters",
+      "timing": "Object preparation and physical slicing are timed separately",
       "verified": [
         "Existing physical slicing implementation",
-        "Explicit observed-v1 complete preparation and physical splitting: real tiny WAV to 2 segments under 2-CPU Ray; local filtered/missing-input paths preserve counts and fail exit",
         "2026-11-19 dev box: fixed input built from real upstream samples (format check, not scale)"
       ],
       "unverified": [
@@ -154,8 +148,7 @@
       "timing": "New contract separates construction, ingestion and video processing; old two-stage results do not cover construction",
       "verified": [
         "Existing rosbag chain and raw mini reconstruction",
-        "rt10 candidate on 16-CPU Ray: both B1 container candidate and old functional engine 216/216 oracle-correct, identical requests and tensors",
-        "Independent hardcase core/query candidate real mini and MiniLM Ray check, 51 events and query outputs equal legacy inline"
+        "rt10 candidate on 16-CPU Ray: both B1 container candidate and old functional engine 216/216 oracle-correct, identical requests and tensors"
       ],
       "unverified": [
         "Formal B1 container/PTS contract approval",

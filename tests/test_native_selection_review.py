@@ -52,3 +52,12 @@ def test_custom_native_text_parameters_are_not_ignored():
                      native_length_filter=False, native_expressions=True, operator_execution=records)
     assert df.to_pydict()[field] == ["custom:x"]
     assert records[0]["native_fallback"]
+
+
+def test_native_rules_preserve_legacy_whitespace_and_chunk_udfs():
+    from registry import resolve_mapper_fn
+    from ops.text_ops import MAPPER_REGISTRY
+    from ops.datajuicer_cpu_text_ops import dj_sentence_split
+
+    assert resolve_mapper_fn("whitespace_normalization_mapper")("a\nb") == "a b"
+    assert MAPPER_REGISTRY["text_chunk_mapper"] is dj_sentence_split

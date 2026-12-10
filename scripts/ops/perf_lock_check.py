@@ -38,7 +38,7 @@ def _load_cluster_profile(args: argparse.Namespace) -> dict:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description="性能锁 preflight/post-run checker")
-    ap.add_argument("--profile", default=None, help="smoke / fair_e2e / scale / attribution / engine_best or JSON path")
+    ap.add_argument("--profile", default=None, help="smoke / fair_e2e / arch_fair / engine_best or JSON path")
     ap.add_argument("--task", help="Task JSON path for preflight")
     ap.add_argument("--engine", help="Engine id: daft_ray/datajuicer_native")
     ap.add_argument("--cluster_profile", help="Cluster profile JSON string")

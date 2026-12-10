@@ -23,7 +23,7 @@ except Exception:  # pragma: no cover - defensive for script import contexts
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PROFILE_DIR = REPO_ROOT / "configs" / "perf_lock"
-DEFAULT_PROFILE = "attribution"
+DEFAULT_PROFILE = "smoke"
 SUSPICIOUS_IPC = 6.0
 
 

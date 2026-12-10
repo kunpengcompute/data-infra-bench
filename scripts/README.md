@@ -7,4 +7,4 @@
 | 向量数据准备、查询与报告 | `scripts/pipelines/run_lance_vector_bench.py` |
 | 重建或检查用例工作簿 | `scripts/ops/build_benchmark_case_table.py` |
 
-环境见[安装指南](../docs/ops/INSTALL_DEPLOY.md)，示例见[操作手册](../docs/ops/USER_MANUAL.md)。
+环境见[安装指南](../docs/ops/INSTALL_DEPLOY.md)，示例见[运行说明](../docs/ops/NATIVE_EXECUTION.md)。

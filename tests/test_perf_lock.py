@@ -31,10 +31,8 @@ def _ctx(**overrides):
 
 def test_profiles_load():
     assert load_profile("fair_e2e")["name"] == "fair_e2e"
-    assert load_profile("attribution")["not_for_fair_e2e_total"] is True
     assert load_profile("engine_best")["leaderboard"] == "engine_best_only"
     assert load_profile("smoke")["data_scale"]["tier"] == "smoke"
-    assert load_profile("scale")["data_scale"]["tier"] == "scale"
 
 
 def test_fair_e2e_passes_when_contract_is_locked(tmp_path: Path):
@@ -106,19 +104,7 @@ def test_thread_env_and_output_rows_are_hard_failures():
     assert "output_rows_not_positive" in codes
 
 
-def test_attribution_is_marked_not_for_fair_table():
-    block = evaluate_perf_lock(
-        "attribution",
-        cluster_profile={"materialize_policy": "per_op", "timing_tier": "p1"},
-        mode="perfrecord",
-        result={"status": "ok", "metrics": {"output_rows": 5}},
-        lock_context=_ctx(ulimit_nofile={"soft": 4096, "hard": 4096}),
-    )
-    assert block["not_for_fair_e2e_total"] is True
-    assert block["status"] == "pass"
-
-
-def test_smoke_is_not_for_fair_table_and_scale_marks_representative_tier():
+def test_smoke_is_not_for_fair_table():
     smoke = evaluate_perf_lock(
         "smoke",
         cluster_profile={},
@@ -129,17 +115,6 @@ def test_smoke_is_not_for_fair_table_and_scale_marks_representative_tier():
     assert smoke["status"] == "pass"
     assert smoke["not_for_fair_e2e_total"] is True
     assert smoke["data_scale"]["tier"] == "smoke"
-
-    scale = evaluate_perf_lock(
-        "scale",
-        cluster_profile={"ray_num_cpus": 4, "dj_np": 4, "materialize_policy": "end", "timing_tier": "p0"},
-        mode="timing",
-        result={"status": "ok", "metrics": {"output_rows": 10}},
-        lock_context=_ctx(),
-    )
-    assert scale["status"] == "pass"
-    assert scale["not_for_fair_e2e_total"] is False
-    assert scale["data_scale"]["tier"] == "scale"
 
 
 def test_env_only_skips_cluster_profile_and_result():

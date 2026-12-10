@@ -101,7 +101,7 @@ def verify(record: Mapping[str, Any], computed: Mapping[str, Any]) -> list[str]:
     if record.get("status") != "frozen" or not frozen or not record.get("bundle_sha256"):
         errors.append(f"fixture {record['fixture_id']} has no frozen value in the repo "
                       f"(status={record.get('status')!r}); build once, then run "
-                      "scripts/data/freeze_fixture_bundle.py --write and commit the record")
+                      "the matching fixture freeze tool --write and commit the record")
         frozen = {}
     for key in COMPONENT_KEYS:
         if frozen and frozen.get(key) != computed["components"][key]:

@@ -15,7 +15,7 @@
 
 用法：
   python scripts/capture/compare_matrix.py outputs/arm outputs/x86 \
-    --scenario text_neardup_minhash_lsh_dual_engine
+    --config my-matrix.json --scenario my_daft_native_vs_opt
   python scripts/capture/compare_matrix.py outputs --config my_matrix.json --all \
     --out-json comparison.json --out-md comparison.md
 """

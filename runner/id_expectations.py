@@ -1,7 +1,7 @@
-"""按冻结的源文档 ID 核对去重结果与 fixture 期望（build_text_neardup_fixture.py 生成）。
+"""按冻结的源文档 ID 核对去重结果与 fixture 期望。
 
 纯函数，不依赖 daft/lance：golden_extract 从 Lance 产物取 ID 列后调用，
-scripts/validation/check_neardup_expected.py 对 DJ 的导出 JSONL 调用。
+an expected-ID validator 对 DJ 的导出 JSONL 调用。
 产物可能因下游切块出现同一 ID 多行，按去重后的 ID 集合比较。
 """
 from __future__ import annotations

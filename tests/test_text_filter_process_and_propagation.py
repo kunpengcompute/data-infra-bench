@@ -358,178 +358,16 @@ def test_golden_cli_legacy_results_need_explicit_flag(tmp_path):
 
 # ─────────────────────────── 原生传播子进程 ───────────────────────────
 
-def _random_buckets(n: int, bands: int, seed: int):
-    """确定性的随机分桶：桶值落在小范围里，制造多条链和若干独立文档。"""
-    import random
-
-    daft = pytest.importorskip("daft")
-    from daft import col
-
-    from runner.minhash_lsh import REP_COL
-
-    rng = random.Random(seed)
-    ids, bidx, bkey = [], [], []
-    for doc in range(n):
-        for band in range(bands):
-            ids.append(doc)
-            bidx.append(band)
-            bkey.append(rng.randrange(n // 2) if rng.random() < 0.3 else 10_000 + doc * bands + band)
-    buckets = daft.from_pydict({"id": ids, "band_idx": bidx, "band_hash": bkey})
-    labels = daft.from_pydict({"id": list(range(n))}).with_column(REP_COL, col("id"))
-    return buckets.collect(), labels.collect()
-
-
-def _chain_buckets(n: int):
-    daft = pytest.importorskip("daft")
-    from daft import col
-
-    from runner.minhash_lsh import REP_COL
-
-    ids, bidx, bkey = [], [], []
-    for i in range(n - 1):        # i 与 i+1 同桶：一条长度 n 的链
-        ids += [i, i + 1]
-        bidx += [i % 2, i % 2]
-        bkey += [i, i]
-    buckets = daft.from_pydict({"id": ids, "band_idx": bidx, "band_hash": bkey})
-    labels = daft.from_pydict({"id": list(range(n))}).with_column(REP_COL, col("id"))
-    return buckets.collect(), labels.collect()
-
-
-@pytest.mark.parametrize("case", ["random_s1", "random_s2", "chain_300"])
-def test_native_propagation_matches_current_runner_by_id(monkeypatch, tmp_path, case):
-    daft = pytest.importorskip("daft")
-    from runner.minhash_lsh import REP_COL, propagate_min_labels
-    from runner.native_propagation import propagate_in_native_subprocess
-
-    monkeypatch.setenv("TMPDIR", str(tmp_path))
-    if case == "chain_300":
-        buckets, labels = _chain_buckets(300)
-        n = 300
-    else:
-        n = 400
-        buckets, labels = _random_buckets(n, bands=4, seed=int(case[-1]))
-    ref, _ = propagate_min_labels(buckets, labels, "id", num_docs=n)
-    got, stats = propagate_in_native_subprocess(buckets, labels, "id", num_docs=n)
-
-    assert got.sort("id").to_pydict() == ref.sort("id").to_pydict()
-    assert len(set(ref.to_pydict()[REP_COL])) < n          # 用例确实有被合并的文档
-    assert stats["propagation_backend"] == "native_subprocess"
-    assert stats["native_buckets_ipc_bytes"] > 0 and stats["native_labels_ipc_bytes"] > 0
-    assert stats["native_threads"] == 5 and stats["native_timeout_s"] == 3600
-    assert not list(tmp_path.glob("native_prop_*")), "成功路径须删掉临时目录"
-
-
-def _tiny_inputs():
-    daft = pytest.importorskip("daft")
-    from daft import col
-
-    from runner.minhash_lsh import REP_COL
-
-    buckets = daft.from_pydict({"id": [0, 1], "band_idx": [0, 0], "band_hash": [7, 7]}).collect()
-    labels = daft.from_pydict({"id": [0, 1]}).with_column(REP_COL, col("id")).collect()
-    return buckets, labels
-
-
-def test_native_propagation_failure_raises_with_stderr_and_cleans(monkeypatch, tmp_path):
-    import runner.native_propagation as np_mod
-
-    buckets, labels = _tiny_inputs()
-    monkeypatch.setenv("TMPDIR", str(tmp_path))
-    monkeypatch.setattr(np_mod, "_child_cmd", lambda *a, **k: [
-        sys.executable, "-c", "import sys; sys.stderr.write('boom-from-child'); sys.exit(3)"])
-    with pytest.raises(RuntimeError, match="exited with code 3") as exc:
-        np_mod.propagate_in_native_subprocess(buckets, labels, "id", num_docs=2)
-    assert "boom-from-child" in str(exc.value)
-    assert not list(tmp_path.glob("native_prop_*")), "失败路径也须删掉临时目录"
-
-
-def test_native_propagation_timeout_raises_and_cleans(monkeypatch, tmp_path):
-    import runner.native_propagation as np_mod
-
-    buckets, labels = _tiny_inputs()
-    monkeypatch.setenv("TMPDIR", str(tmp_path))
-    monkeypatch.setenv("VOLC_DEDUP_NATIVE_TIMEOUT_S", "1")
-    monkeypatch.setattr(np_mod, "_child_cmd", lambda *a, **k: [
-        sys.executable, "-c", "import time; time.sleep(60)"])
-    with pytest.raises(RuntimeError, match="timed out after 1s"):
-        np_mod.propagate_in_native_subprocess(buckets, labels, "id", num_docs=2)
-    assert not list(tmp_path.glob("native_prop_*"))
-
-
-def test_native_propagation_child_error_is_surfaced(monkeypatch, tmp_path):
-    """子进程里的真实异常（这里是不收敛）通过 stderr 末尾带回父进程。"""
-    pytest.importorskip("daft")
-    import runner.native_propagation as np_mod
-
-    buckets, labels = _chain_buckets(100)
-    monkeypatch.setenv("TMPDIR", str(tmp_path))
-    real_cmd = np_mod._child_cmd
-
-    def cmd_with_round_cap(*a, **k):
-        argv = real_cmd(*a, **k)
-        assert argv[1:3] == ["-m", "runner.native_propagation"]
-        code = ("import sys, runpy, runner.minhash_lsh as m; m.max_propagation_rounds = lambda n: 2; "
-                "sys.argv = ['runner.native_propagation'] + sys.argv[1:]; "
-                "runpy.run_module('runner.native_propagation', run_name='__main__')")
-        return [argv[0], "-c", code, *argv[3:]]
-
-    monkeypatch.setattr(np_mod, "_child_cmd", cmd_with_round_cap)
-    with pytest.raises(RuntimeError, match="did not converge in 2 rounds"):
-        np_mod.propagate_in_native_subprocess(buckets, labels, "id", num_docs=100)
-    assert not list(tmp_path.glob("native_prop_*"))
-
-
-@pytest.mark.parametrize("raw", ["0", "-5", "abc", "nan", "inf", "-inf", "1e309"])
-def test_native_propagation_rejects_bad_timeout(monkeypatch, raw):
-    from runner.native_propagation import native_propagation_timeout_s
-
-    monkeypatch.setenv("VOLC_DEDUP_NATIVE_TIMEOUT_S", raw)
-    with pytest.raises(ValueError, match="VOLC_DEDUP_NATIVE_TIMEOUT_S"):
-        native_propagation_timeout_s()
-
-
-def test_native_propagation_threads_env(monkeypatch):
-    from runner.native_propagation import native_propagation_threads
-
-    monkeypatch.delenv("VOLC_DEDUP_NATIVE_THREADS", raising=False)
-    assert native_propagation_threads() == 5
-    monkeypatch.setenv("VOLC_DEDUP_NATIVE_THREADS", "12")
-    assert native_propagation_threads() == 12
-    monkeypatch.setenv("VOLC_DEDUP_NATIVE_THREADS", "0")
-    with pytest.raises(ValueError):
-        native_propagation_threads()
-
-
-def _words(prefix: str, n: int) -> str:
-    return " ".join(f"{prefix}{i}" for i in range(n))
-
-
-def test_minhash_dedup_same_kept_ids_for_both_backends(monkeypatch, tmp_path):
-    """整条 MinHash-LSH：原生子进程传播与当前 runner 传播保留同一批 ID，后端字段如实记录。"""
+def test_minhash_propagation_keeps_first_duplicate_on_current_runner():
     daft = pytest.importorskip("daft")
     from runner.minhash_lsh import MinHashLSHParams, minhash_lsh_dedup
 
-    monkeypatch.setenv("TMPDIR", str(tmp_path))
-    base = [_words(p, 80) for p in ("a", "b", "c", "d")]
-    near = [t.replace("a3 ", "zz ") for t in base[:1]] + [t + " tail" for t in base[1:3]]
-    texts = base + near + base[:2] + ["x y"]
-    params = MinHashLSHParams.from_dj_params(
-        {"window_size": 5, "num_permutations": 64, "num_bands": 8, "num_rows_per_band": 8})
+    text = " ".join(f"token{i}" for i in range(80))
+    df = daft.from_pydict({"source_doc_id": [0, 1], "text": [text, text]})
+    result, stats = minhash_lsh_dedup(df, id_col="source_doc_id", text_col="text", params=MinHashLSHParams())
+    assert result.to_pydict()["source_doc_id"] == [0]
+    assert stats["propagation_backend"] == "current_runner"
 
-    kept, backends = {}, {}
-    for flag in ("1", "0"):
-        monkeypatch.setenv("VOLC_DEDUP_NATIVE_PROPAGATION", flag)
-        df = daft.from_pydict({"text": texts, "source_doc_id": list(range(len(texts)))})
-        out, stats = minhash_lsh_dedup(df, id_col="source_doc_id", text_col="text", params=params)
-        kept[flag] = sorted(out.to_pydict()["source_doc_id"])
-        backends[flag] = stats["propagation_backend"]
-
-    assert kept["1"] == kept["0"]
-    assert len(kept["1"]) < len(texts) - 1     # 确实去掉了重复
-    assert backends == {"1": "native_subprocess", "0": "current_runner"}
-
-
-# ─────────────────────────── Ray 已初始化时的环境检查 ───────────────────────────
 
 def test_worker_import_probe_passes_with_repo_on_pythonpath():
     from runner.pipeline_builder import _REPO_ROOT as repo, _WORKER_IMPORT_PROBE  # noqa: N811
@@ -725,3 +563,31 @@ def test_udf_actor_pools_skip_process_listed_ops(monkeypatch):
                                                              ["image_deduplicator"]]
     monkeypatch.delenv("VOLC_PROCESS_UDF_OPS", raising=False)
     assert udf_actor_pools(steps, {}) == []
+
+
+def test_filter_udf_type_unchanged_by_concurrency(monkeypatch):
+    """filter 不因并发开关改变实现（恒行式）。"""
+    from runner.pipeline_builder import _make_filter_udf
+
+    monkeypatch.delenv("VOLC_UDF_CONCURRENCY", raising=False)
+    monkeypatch.delenv("VOLC_UDF_USE_PROCESS", raising=False)
+    monkeypatch.delenv("VOLC_BATCH_MAPPER_UDF", raising=False)
+    off = type(_make_filter_udf(lambda s: True)).__name__
+
+    monkeypatch.setenv("VOLC_UDF_CONCURRENCY", "4")
+    monkeypatch.setenv("VOLC_UDF_USE_PROCESS", "1")
+    on = type(_make_filter_udf(lambda s: True)).__name__
+
+    assert off == on, f"filter 不应因并发开关改变实现：off={off} on={on}"
+
+
+def test_mapper_and_filter_differ_under_concurrency(monkeypatch):
+    """并发下 filter 仍行式、mapper 走 actor-pool 批 UDF → 两者不同型。"""
+    from runner.pipeline_builder import _make_filter_udf, _make_mapper_udf
+
+    monkeypatch.setenv("VOLC_UDF_CONCURRENCY", "4")
+    monkeypatch.setenv("VOLC_UDF_USE_PROCESS", "1")
+    f = type(_make_filter_udf(lambda s: True)).__name__
+    m = type(_make_mapper_udf(lambda s: s)).__name__
+
+    assert f != m, f"并发下 filter 应仍行式、mapper 应走 actor-pool 批 UDF：f={f} m={m}"

@@ -2,7 +2,7 @@
 
 > 适用范围：`configs/pipelines/primary_review.json` 登记的七条启用业务。
 > 目标数据集与正式规模以 [用例表](../ops/BENCHMARK_CASE_TABLE.md) 3.2 节为准。
-> 七条业务的输入按本文准备；[DATASET_SOURCING.md](DATASET_SOURCING.md) 与 [REAL_DATA_BENCHMARK.md](REAL_DATA_BENCHMARK.md) 记录回归夹具的数据来源与构建方法。
+> 七条业务的输入按本文准备；[DATASET_SOURCING.md](DATASET_SOURCING.md) 记录回归夹具的数据来源与构建方法。
 
 ## §1 固定合同
 
@@ -97,17 +97,11 @@ $PY scripts/pipelines/run_primary_pipeline.py video --out-dir <输出>
 $PY scripts/pipelines/run_primary_pipeline.py pdf   --out-dir <输出>
 ```
 
-TXT-02 v1 读自然语料，没有按 ID 的期望结果。按 ID 的正确性核对，用同一份语料派生近重复夹具后执行：
-
-```bash
-$PY scripts/data/build_text_neardup_fixture.py --source "$VOLC_DE_BENCH_ROOT/fixtures/primary7/text_fineweb_edu.lance" \
-  --out "$VOLC_DE_BENCH_ROOT/fixtures/primary7/text_neardup_fineweb_edu.lance"
-```
+TXT-02 v1 读正式 FineWeb 输入。在同一份输入上比较 UDF 与原生输出时，请参阅[结果比较](../ops/NATIVE_EXECUTION.md)。
 
 ## §4 已知限制
 
 | # | 限制 | 处理方向 |
 |---|---|---|
 | L1 | PDF、音频、视频的对象层与派生层结果在主进程汇总；PDF 入口默认一批处理全部文档 | 正式规模前先做内存实测；PDF 入口有候选参数 `--document-batch-size`，统一入口未接 |
-| L2 | `scripts/data/download_user_selected_datasets.sh` 仍按旧选型下载 | 七条一律用 `primary7_datasets.py download` |
 | L3 | WebVision 的标签与 Google／Flickr 元数据（`info.tar` 约 2.4 GB 等）不是本链路输入，未纳入合同 | 需要标签时另行扩展合同 |

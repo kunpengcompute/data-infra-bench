@@ -21,7 +21,7 @@ def _resolve_nusc_root(nusc_root: str | None) -> str:
     return ""
 
 
-def _names_sha256(names: list[str]) -> str:
+def scene_names_sha256(names: list[str]) -> str:
     return hashlib.sha256("\n".join(names).encode()).hexdigest()
 
 def load_tier(scope_config: str | Path, version: str, tier: str) -> dict[str, Any]:
@@ -33,7 +33,7 @@ def load_tier(scope_config: str | Path, version: str, tier: str) -> dict[str, An
                          f"正式范围只能取已提交清单")
     t = tiers[tier]
     names = list(t["scene_names"])
-    if len(set(names)) != len(names) or _names_sha256(names) != t["names_sha256"]:
+    if len(set(names)) != len(names) or scene_names_sha256(names) != t["names_sha256"]:
         raise ValueError(f"{scope_config} 分档 {version}/{tier} 的 scene 清单与 names_sha256 不符（被改动？）")
     return {"tier": tier, "names": names, "names_sha256": t["names_sha256"],
             "sensor_rollup_sha256": t.get("sensor_rollup_sha256"),

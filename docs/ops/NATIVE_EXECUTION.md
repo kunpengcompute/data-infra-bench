@@ -46,7 +46,7 @@ python scripts/validation/compare_output_observations.py left-result.json right-
 
 ## MinHash传播
 
-默认沿用当前Daft执行器，正式入口是Ray，不再默认切换本地native子进程。`VOLC_DEDUP_NATIVE_PROPAGATION=1`仅用于显式本地实验；`0`或不设置使用当前执行器。`eager_barriers[].propagation_backend`记录实际路径。
+MinHash 连通分量传播使用调用方的 Daft runner，统一业务入口使用 Ray。实际后端记录在 eager_barriers[].propagation_backend。
 
 ```bash
 python scripts/validation/validate_native_execution.py --out /new/output/directory

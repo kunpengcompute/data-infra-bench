@@ -8,7 +8,7 @@ CANONICAL = {"OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS",
 
 
 def test_performance_profiles_and_capture_use_canonical_environment_names():
-    for name in ("arch_fair", "fair_e2e", "scale", "smoke", "attribution", "engine_best"):
+    for name in ("arch_fair", "fair_e2e", "smoke", "engine_best"):
         profile = json.loads((ROOT / f"configs/perf_lock/{name}.json").read_text())
         assert set(profile["required_thread_env"]) == CANONICAL
     capture = (ROOT / "scripts/capture/bench_capture.sh").read_text()

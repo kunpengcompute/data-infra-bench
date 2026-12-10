@@ -553,7 +553,7 @@ def _native_route(step, df, *, official_text_ops=False):
         if params:
             return None  # never ignore explicitly supplied UDF parameters
         if official_text_ops:
-            from ops.text_alignment_candidate import native_replace_steps
+            from ops.daft_text_rules import native_replace_steps
             if native_replace_steps(op, params) is not None:
                 return "dj_equivalent_native_expression"
         return "native_text_expression"
@@ -1156,7 +1156,7 @@ def _apply_native_minhash_lsh(df: daft.DataFrame, field: str, params: dict[str, 
     if not id_field:
         raise ValueError(
             "native MinHash-LSH dedup needs a frozen source document ID: set task.input.id_field "
-            "(e.g. source_doc_id from build_text_neardup_fixture.py)")
+            "(e.g. source_doc_id from the input builder)")
     lsh = MinHashLSHParams.from_dj_params(params)
     out, stats = minhash_lsh_dedup(df.select(col(field), col(id_field)), id_col=id_field,
                                    text_col=field, params=lsh)
@@ -1355,7 +1355,7 @@ def _apply_single_step(
             df = df.with_column(out_field, _make_vector_mapper_udf(vec_fn, exec_mode=exec_mode)(col(current_field)))
             return df, out_field
         if native_expressions and official_text_ops and not params:
-            from ops.text_alignment_candidate import native_replace_steps
+            from ops.daft_text_rules import native_replace_steps
             replacements = native_replace_steps(dj_ops, params)
             if replacements is not None:
                 expr = col(current_field)

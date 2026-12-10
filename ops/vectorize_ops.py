@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import os
 import threading
-import time
 from pathlib import Path
 from typing import Any, Callable
 
@@ -129,9 +128,6 @@ def _build_model(model_name: str):
     # 归因探针：记本次**真实构建**的时延/RSS。上游 `_load_model` 已用按模型键的 warm-once 锁
     # 把同模型的并发首加载串成 1 次，故此处对每个模型键每进程应只触发一次(踩踏已消除)；
     # 若仍出现 load_seq_in_proc>1，说明缓存被清或换了模型键。gated VOLC_MODEL_LOAD_DIAG，未设零开销。
-    from ops._model_load_probe import _rss_mb, emit_model_load
-    _rss0 = _rss_mb()
-    _t0 = time.perf_counter()
     # CPU 基准显式钉 device=cpu；**model_kwargs.low_cpu_mem_usage=False 是关键**：新 transformers
     # (4.5x) 默认在 meta device 懒建权重，SentenceTransformer 随后 .to("cpu") 无法从 meta 拷贝→
     # "Cannot copy out of meta tensor"。禁 low_cpu_mem_usage 让权重直接落 CPU。旧版不认这些 kwarg
@@ -152,7 +148,6 @@ def _build_model(model_name: str):
                 f"或 export DATA_JUICER_MODELS_CACHE=<含 {model_name}/ 的路径>。原始错误：{type(ex).__name__}: {ex}"
             ) from ex
         raise
-    emit_model_load(model_name, time.perf_counter() - _t0, _rss0, _rss_mb())
     return model
 
 

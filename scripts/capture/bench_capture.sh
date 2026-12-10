@@ -28,7 +28,7 @@ fi
 INTERVAL="${INTERVAL:-0.2}"
 SAMPLER_PY="${SAMPLER_PY:-$PY}"          # 跑采样器的 python(需 psutil)
 OUT_ROOT="${OUT_ROOT:-${VOLC_DE_BENCH_ROOT:-$REPO/outputs}/bench-results}"
-PERF_LOCK_PROFILE="${PERF_LOCK_PROFILE:-attribution}"
+PERF_LOCK_PROFILE="${PERF_LOCK_PROFILE:-smoke}"
 
 # -- 后接原始命令时,直接包它(冒烟/灵活);否则按 TASK/ENGINE 构建 run_perf_suite 命令。
 RAW_CMD=()

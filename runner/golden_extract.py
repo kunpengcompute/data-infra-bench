@@ -234,79 +234,6 @@ def _extract_pdf_deep(
     return obs
 
 
-def _extract_ad_deep(
-    contract: Mapping[str, Any], views: Mapping[str, Any], open_errors: dict[str, str],
-) -> dict[str, Any]:
-    """AD 深度观察：读 7 表算守恒(object XOR frame/failure)/自然键唯一/枚举/JSON 可解析。"""
-    names = {k: contract.get(f"{k}_output") for k in
-             ("objects", "samples", "frames", "sensors", "calibrations", "ego_poses", "failures")}
-    v = {k: views.get(n) for k, n in names.items()}
-    obs: dict[str, Any] = {"readable": all(x is not None for x in v.values())}
-    for k in v:
-        obs[f"{k}_columns"] = _cols_of(v[k])
-    if not obs["readable"]:
-        return obs
-    try:
-        object_ids = list(v["objects"].column_values("object_id"))
-        frame_root = list(v["frames"].column_values("root_object_id"))
-        fail_root = list(v["failures"].column_values("root_object_id"))
-        obs["channel_values"] = sorted({str(x) for x in v["sensors"].column_values("channel")})
-        obs["modality_values"] = sorted({str(x) for x in v["sensors"].column_values("modality")})
-        obs["failure_codes"] = sorted({str(x) for x in v["failures"].column_values("failure_code")})
-        obs["failure_scopes"] = sorted({str(x) for x in v["failures"].column_values("scope")})
-
-        # 守恒：每 object 恰 frame XOR failure（frame/failure 各自 root 唯一 + 互斥 + 全覆盖）
-        fr_set, fl_set, obj_set = set(frame_root), set(fail_root), set(object_ids)
-        obs["frame_root_unique"] = len(frame_root) == len(fr_set)
-        obs["failure_root_unique"] = len(fail_root) == len(fl_set)
-        obs["object_frame_xor_failure_ok"] = bool(
-            len(frame_root) == len(fr_set) and len(fail_root) == len(fl_set)
-            and fr_set.isdisjoint(fl_set) and (fr_set | fl_set) == obj_set)
-
-        # 自然键唯一（各维表）
-        nk = contract.get("natural_key_unique") or {}
-        uniq: dict[str, bool] = {}
-        tbl_key = {"ad_samples": "samples", "ad_sensors": "sensors",
-                   "ad_calibrations": "calibrations", "ad_ego_poses": "ego_poses"}
-        for tbl, col in nk.items():
-            view = v.get(tbl_key.get(tbl))
-            if view is not None:
-                vals = list(view.column_values(col))
-                uniq[tbl] = len(vals) == len(set(vals))
-        obs["natural_key_unique_ok"] = all(uniq.values()) if uniq else True
-        obs["natural_key_unique_detail"] = uniq
-
-        # JSON 结构列可解析（非空须 json.loads 成功）
-        jparse_ok = True
-        for tbl, cols in (contract.get("json_structure_columns") or {}).items():
-            view = v.get(tbl_key.get(tbl))
-            if view is None:
-                continue
-            for col in cols:
-                for raw in view.column_values(col):
-                    if raw is None:
-                        continue
-                    try:
-                        json.loads(raw)
-                    except Exception:
-                        jparse_ok = False
-                        break
-        obs["json_structure_parse_ok"] = jparse_ok
-    except Exception as exc:  # noqa: BLE001
-        open_errors["ad_deep"] = f"{type(exc).__name__}: {exc}"
-        obs["readable"] = False
-    return obs
-
-
-_HC_BASE_KEYS = ("sensor_index", "sensor_records", "sensor_failures", "sample_context", "object_frames",
-                 "failures", "projections", "lidar_support", "candidates", "trends", "events", "scene_stats",
-                 "clips")
-_HC_MODEL_KEYS = ("descriptions", "embeddings", "query_results")
-_HC_STAGE_I_KEYS = ("scene_stats", "clips", "query_results")
-
-
-
-
 def _extract_ad_video_ingest(
     contract: Mapping[str, Any], run_result: Mapping[str, Any], open_errors: dict[str, str], root: str | None,
 ) -> dict[str, Any]:
@@ -600,10 +527,6 @@ def extract_observed(
     # --- PDF 深度合同(T0+T1)：5 表父子/守恒/枚举/溯源(configs/golden_acceptance.json) ---
     if contract.get("pages_output"):
         observed["pdf_deep"] = _extract_pdf_deep(contract, views, open_errors)
-
-    # --- AD 深度合同(C3)：7 表实体/守恒/关系/枚举(configs/golden_acceptance.json) ---
-    if contract.get("frames_output"):
-        observed["ad_deep"] = _extract_ad_deep(contract, views, open_errors)
 
     # --- AD 视频入湖：从产物复算入湖门禁 + 冻结指纹 ---
     if contract.get("video_ingest_output"):

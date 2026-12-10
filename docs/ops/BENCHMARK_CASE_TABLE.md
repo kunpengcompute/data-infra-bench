@@ -30,6 +30,8 @@
 | 内存带宽 | `python -m runner.membw --profile cross_arch --out <文件>` 在同一组核上测本机带宽；核宽比 = GB/s ÷ 核数 | 相同方法 | 计数器单位按平台现场标定，不可用时记为不可用，不阻断运行 |
 | 向量专用档 | 建索引 B：16 核／32 GiB；检索 R1：12 核／6 GiB（R2：168 核／1344 GiB、R3：12 核／96 GiB 只作对照，v1 不测量） | 相同档位 | 6 GiB 验收只能使用 R1，冒烟模式不作正式结论 |
 
+作业利用率以分配的 CPU 为分母，整机利用率以整机逻辑 CPU 为分母。跨机对比固定输入顺序、任务、线程和计时边界。
+
 ## 2 资源与并发
 
 策略来自 [primary_runtime.json](../../configs/pipelines/primary_runtime.json) 和 [ray_profile.json](../../configs/ray_profile.json)。保存 `launch.json`、日志、退出码、运行时资源记录及 `resource_audit.json`。`--dry-run` 只输出配置，不启动执行器。
@@ -107,7 +109,7 @@ python scripts/pipelines/run_primary_pipeline.py vector --work-dir "$VECTOR_WORK
 
 默认 cross_arch 需要满足典配；冒烟运行显式选择 `--profile smoke --ray-num-cpus 4`。所有输出目录必须新建，不能覆盖旧结果。向量专用 CLI 的 `--baseline-only` 与 `--opt-build` 互斥；默认仅运行 V0。
 
-细节见[安装手册](INSTALL_DEPLOY.md)、[执行方式](NATIVE_EXECUTION.md)、[扩展链](EXTENDED_PIPELINES.md)和[候选命令](CORE_CANDIDATES.md)。
+细节见[安装手册](INSTALL_DEPLOY.md)、[执行方式](NATIVE_EXECUTION.md)和[自动驾驶组件](EXTENDED_PIPELINES.md)。
 
 ## 5 配套任务
 

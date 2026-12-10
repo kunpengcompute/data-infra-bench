@@ -67,12 +67,12 @@ PY="$(bash scripts/env/resolve_py.sh)"
 # One declared comparison.
 $PY scripts/capture/compare_matrix.py \
   /path/to/arm-results /path/to/x86-results \
-  --scenario text_neardup_minhash_lsh_dual_engine \
+  --config my-matrix.json --scenario my_daft_native_vs_opt \
   --out-json comparison.json --out-md comparison.md
 
 # Every scenario in a custom matrix.
 $PY scripts/capture/compare_matrix.py /path/to/results \
-  --config configs/comparison_matrix.json --all
+  --config my-matrix.json --all
 ```
 
 Independent result files for the same member and matching facts are aggregated

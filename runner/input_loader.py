@@ -265,7 +265,7 @@ def resolve_task_input(task: dict[str, Any], cluster_profile: dict[str, Any] | N
         if not lance_path.exists():
             raise FileNotFoundError(
                 f"Lance dataset not found: {lance_path}. "
-                f"Run scripts/data/build_lance_fixture.py first."
+                f"Run scripts/data/primary7_datasets.py for the public workload first."
             )
         manifest = _load_manifest_for_lance(lance_path, inp)
         field = inp.get("field") or (manifest or {}).get("field", "text")

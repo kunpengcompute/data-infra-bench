@@ -7,8 +7,8 @@
 | golden | 产物正确性验收：从运行产物回读，校验 schema、行数、向量维度、父子链接、指纹与按 ID 期望 | `configs/golden_acceptance.json`、`runner/golden_acceptance.py`、`runner/golden_extract.py` |
 | fingerprint | 内容指纹，用于证明两次运行或两个引擎的输入同源 | `runner/input_fingerprint.py`、`runner/canonical_contract.py` |
 | sidecar | 与主数据并存的元数据文件，例如 JSONL mirror 的指纹 sidecar | `scripts/data/build_input_fingerprint_sidecar.py` |
-| parity | 一致性校验：两架构或两引擎输入同源、派生计数可比 | `scripts/validation/check_input_parity.py`、`scripts/pipelines/compare_fanout_engines.py` |
-| fanout | 一行对象展开为多行派生对象，例如音频切片、视频抽帧 | `runner/two_layer.py`、`runner/two_layer_audio.py`、`runner/two_layer_video_segments.py` |
+| parity | 一致性校验：两架构或两引擎输入同源、派生计数可比 | `scripts/validation/check_input_parity.py` |
+| fanout | 一行对象展开为多行派生对象，例如音频切片、视频抽帧 | 正式媒体执行器、`runner/two_layer_audio.py`、`runner/two_layer_video_segments.py` |
 | perf_lock | 性能锁：按 profile 检查线程、调频、Ray 生命周期、缓存状态等运行条件，结果为 `pass` / `warn` / `fail` | `configs/perf_lock/*.json`、`scripts/ops/perf_lock_preflight.sh` |
 | into_partitions | Daft 数据并行切分数，决定可并行执行的分区数 | `configs/parallelism_policy.json` |
 
@@ -40,7 +40,7 @@
 | 项 | 区别 |
 |---|---|
 | `status=ok` / `perf_lock.status` / golden | `status=ok` 只表示运行未崩溃；`perf_lock.status` 判断计时能否用于对应 profile；golden 判断产物是否正确。三者相互独立 |
-| `smoke` / `fair_e2e` / `scale` | `smoke` 只验证可运行；`fair_e2e` 在两引擎一致的运行条件下计时；`scale` 是冻结代表性输入后的正式测量档 |
+| `smoke` / `fair_e2e` | `smoke` 只验证可运行；`fair_e2e` 在两引擎一致的运行条件下计时 |
 | `ray_num_cpus` / `into_partitions` | `ray_num_cpus` 是 Ray 资源预算；`into_partitions` 是数据切分数 |
 | canonical Lance / JSONL mirror | 两者必须来自同一行集合并有相同指纹，否则两引擎输入不同源 |
 | raw / fixture | raw 是下载态数据；fixture 是由 raw 构建、可冻结的 benchmark 输入。同源判定只看 fixture |

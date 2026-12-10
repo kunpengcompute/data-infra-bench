@@ -192,7 +192,7 @@ def main() -> None:
     ap.add_argument(
         "--perf_lock_profile",
         default=None,
-        help="Optional performance lock profile: smoke / fair_e2e / scale / attribution / engine_best / JSON path",
+        help="Optional performance lock profile: smoke / fair_e2e / arch_fair / engine_best / JSON path",
     )
     args = ap.parse_args()
 

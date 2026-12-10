@@ -117,7 +117,7 @@ def list_archives(spec: Mapping[str, Any], root: Path, only: Iterable[str] | Non
 
 
 def scale_selection(spec: Mapping[str, Any]) -> dict[str, Any]:
-    """The contract's rough formal-scale selection (an estimate until a load run freezes it in scale_freeze.json)."""
+    """The contract's rough formal-scale selection (an estimate until a representative load run freezes it)."""
     sel = spec.get("scale_estimate")
     if not sel:
         raise ValueError(f"{spec.get('case_id')}: no scale_estimate in the contract")

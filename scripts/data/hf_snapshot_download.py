@@ -1,13 +1,5 @@
 #!/usr/bin/env python3
-"""HF / HF-Mirror 数据集·模型下载器（基于 `curl -fkL`，绕开 huggingface_hub）。
-
-背景：`huggingface_hub 1.19`（改用 httpx）在需要自定义 TLS 信任的网络下，常见的
-禁用 SSL 配方对 httpx 无效。`curl -fkL` 可下 hf-mirror 的 dataset/model 文件
-（含 LFS，走 `/resolve/` 端点）。本脚本据此用 curl 实现，CLI 与原版兼容，
-所有调用方（build_real_text_dataset / probe / run_real_data_text_bench）无需改动。
-
-注意：curl 始终用 `-k`（不校验证书），只对可信镜像（如 hf-mirror）使用。
-"""
+"""Download pinned Hugging Face assets with verified TLS and resumable transfers."""
 from __future__ import annotations
 
 import argparse
@@ -28,7 +20,7 @@ _API_PREFIX = {"dataset": "datasets/", "model": "models/", "space": "spaces/"}
 
 
 def _curl(extra: list[str], timeout: int) -> subprocess.CompletedProcess:
-    cmd = ["curl", "-fkL", "--retry", "3", "--connect-timeout", "30", "--max-time", str(timeout), *extra]
+    cmd = ["curl", "-fL", "--retry", "3", "--connect-timeout", "30", "--max-time", str(timeout), *extra]
     return subprocess.run(cmd, capture_output=True, text=True)
 
 
@@ -123,8 +115,6 @@ def main() -> None:
     ap.add_argument("--max-workers", type=int, default=int(os.environ.get("HF_MAX_WORKERS", "4")))
     ap.add_argument("--max-time", type=int, default=int(os.environ.get("HF_CURL_MAX_TIME", "3600")))
     ap.add_argument("--list", action="store_true", help="只列文件（用 --include glob 过滤）")
-    # 兼容旧 CLI：curl 始终 -k，--insecure 为 no-op
-    ap.add_argument("--insecure", action="store_true", default=True)
     args = ap.parse_args()
 
     endpoint = args.endpoint.rstrip("/")

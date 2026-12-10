@@ -1,6 +1,0 @@
-# PDF fixture 登记 manifest（每行一份真实 PDF JSON）。schema: configs/pdf_fixture_manifest.schema.json
-# 三类各须至少一份：text_layer / scanned_ocr / tables。空 = 未就绪（verify_pdf_fixtures.py loud fail，符合前置门禁）。
-# 数据侧登记真实、可合法使用的样本；禁止登记不存在的文件。file_path 用**相对数据根**路径（跨机可移植，读取端 resolve_data_path 还原）；sha256/bytes 由预检脚本真算，勿手填冒充。
-{"sample_id": "pdf_text_0001", "file_path": "fixtures/media/pdf/text_layer_arxiv.pdf", "license": "CC-BY-4.0", "fixture_class": "text_layer"}
-{"sample_id": "pdf_table_0001", "file_path": "fixtures/media/pdf/tables_nber.pdf", "license": "public-domain", "fixture_class": "tables"}
-{"sample_id": "pdf_scan_0001", "file_path": "fixtures/media/pdf/scanned_sample_no_text.pdf", "license": "public-domain", "fixture_class": "scanned_ocr"}

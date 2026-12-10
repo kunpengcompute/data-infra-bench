@@ -98,10 +98,9 @@ def _param(func, name):
 
 def test_object_stage_funcs_accept_object_partitions():
     from runner.two_layer_audio import run_audio_object_stage
-    from runner.two_layer_pipeline import run_object_stage
     from runner.two_layer_video_segments import run_video_object_stage
 
-    for fn in (run_object_stage, run_video_object_stage, run_audio_object_stage):
+    for fn in (run_video_object_stage, run_audio_object_stage):
         p = _param(fn, "object_partitions")
         assert p is not None, f"{fn.__name__} 缺 object_partitions 形参"
         assert p.default is None, f"{fn.__name__} 默认须 None(串行基线)"
@@ -109,17 +108,15 @@ def test_object_stage_funcs_accept_object_partitions():
 
 def test_wrappers_accept_object_partitions():
     from runner.two_layer_audio import run_two_layer_audio
-    from runner.two_layer_pipeline import run_two_layer_video
     from runner.two_layer_video_segments import run_two_layer_video_segments
 
-    for fn in (run_two_layer_video, run_two_layer_video_segments, run_two_layer_audio):
+    for fn in (run_two_layer_video_segments, run_two_layer_audio):
         p = _param(fn, "object_partitions")
         assert p is not None, f"{fn.__name__} 缺 object_partitions 形参"
         assert p.default is None, f"{fn.__name__} 默认须 None(串行基线)"
 
 
 @pytest.mark.parametrize("script", [
-    "scripts/pipelines/run_two_layer_video.py",
     "scripts/pipelines/run_two_layer_video_segments.py",
     "scripts/pipelines/run_two_layer_audio.py",
 ])

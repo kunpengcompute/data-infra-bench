@@ -131,28 +131,6 @@ def test_enforce_refuses_and_debug_override_is_recorded_unverified(tmp_path, roo
     assert enforce_for_task({"input": {}}, root=root) is None
 
 
-def test_shipped_fixture_record_refuses_unfrozen_or_foreign_data(tmp_path, root):
-    task = {"input": {"bundle_freeze": "configs/fixture_freeze/text_neardup_s0.json"}}
-    assert task["input"]["bundle_freeze"] == "configs/fixture_freeze/text_neardup_s0.json"
-    record = load_record(task["input"]["bundle_freeze"])
-    assert set(record["files"]) >= {"lance", "jsonl_mirror", "manifest", "expected", "fingerprint_sidecar"}
-    with pytest.raises(FixtureBundleError):
-        enforce_for_task(task, root=tmp_path / "empty")
-
-
-def test_freeze_cli_writes_checks_and_will_not_overwrite(tmp_path, root):
-    rec = _record(tmp_path)
-    cli = [sys.executable, str(ROOT / "scripts/data/freeze_fixture_bundle.py"), "--record", str(rec), "--root", str(root)]
-    assert subprocess.run(cli + ["--check"], capture_output=True).returncode == 1          # pending
-    assert subprocess.run(cli + ["--write"], capture_output=True).returncode == 0
-    assert json.loads(rec.read_text())["status"] == "frozen"
-    assert subprocess.run(cli + ["--check"], capture_output=True).returncode == 0
-    p = root / "fixtures" / "f.expected.json"
-    p.write_text(p.read_text().replace("[0, 1]", "[1, 0]"))
-    assert subprocess.run(cli + ["--check"], capture_output=True).returncode == 1
-    assert subprocess.run(cli + ["--write"], capture_output=True).returncode == 1          # no silent re-freeze
-
-
 def test_golden_requires_run_to_have_used_the_frozen_bundle(tmp_path, root):
     from runner.golden_extract import _extract_fixture_bundle
 
