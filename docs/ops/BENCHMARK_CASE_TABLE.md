@@ -16,7 +16,7 @@
 | cross_arch | 视频 | 运行者指定 | BM-VID-01：长视频场景切分 | Open-Sora-Plan；预处理、场景切分、细切及代表帧 | 分阶段耗时、片段／帧／失败量 | 待运行 | 待运行 | 待运行 | 逐版本登记 |
 | cross_arch | PDF | 运行者指定 | BM-PDF-01：PDF 解析向量化 | pdfa-eng-wds 原始 PDF；解析／OCR／表格／切块／MiniLM-384→六表 | 端到端与阶段耗时、页／块／向量／失败量 | 待运行 | 待运行 | 待运行 | 逐版本登记 |
 | cross_arch | AD 视频 | 运行者指定 | BM-AD-05：视频处理（含 rosbag 入湖） | nuScenes 原图＋元数据→H.265／rosbag→入湖→B1／媒体引擎→公共缩放→Ray CPU 张量 | 构建、入湖、视频处理分别计时、分别报告；当前分析只看视频处理（两路各自从冻结请求到 CPU 张量）；逐目标核对 | 待运行 | 待运行 | 待运行 | 公开 B1 可单跑，引擎可选 |
-| R1／R2／R3 | 向量 | 运行者指定 | BM-VEC-01：Lance 向量检索 | Cohere v3，2 亿×1024 维；V0 或 V0／OPT，不强制 PCA／SVE | 构建耗时、召回、固定／动态时延、QPS、内存与缓存隔离 | 待运行 | 待运行 | 待运行 | 待测 Lance 身份独立登记 |
+| 构建 B／检索 R1 | 向量 | 运行者指定 | BM-VEC-01：Lance 向量检索 | Cohere v3，1000 万条 × 1024 维；4096 分区；纯向量 Top24、固定探测 | 构建耗时、Recall@24、时延、并发 QPS、内存与缓存隔离 | 待运行 | 待运行 | 待运行 | 默认公开 V0，OPT 仅显式启用 |
 
 ## 1 典配
 
@@ -74,7 +74,7 @@
 | BM-VID-01 | Open-Sora-Plan v1.1.0 `pixabay_v2_tar`：`folder_01`～`03` 按样本 ID 前 2400 条 | 真实长视频建表；预处理、场景切分、细切及代表帧 | 正式规模性能 |
 | BM-PDF-01 | pdfa-eng-wds（pixparse/pdfa-eng-wds）：分片 `0000`～`0038`，4.68 万份 | 真实分片建表；真实 MiniLM 需下载 | 代表性 OCR、大文档内存、正式规模性能 |
 | BM-AD-05 | nuScenes 原始图片及元数据：s100，15000 个采样点 | rosbag／请求／解码／张量接口及小样本测试 | 外部媒体引擎和 B1、采样合同、目标规模；不是无扩展依赖即可运行 |
-| BM-VEC-01 | CohereLabs/wikipedia-2023-11-embed-multilingual-v3：2 亿×1024 维；先以 1000 万条 Pilot 冻结分区数 | 小数据构建和查询框架；可读上游 parquet 或首尾相接的 fbin（另配 `_id` 附带文件） | 全规模与跨架构性能 |
+| BM-VEC-01 | CohereLabs/wikipedia-2023-11-embed-multilingual-v3：1000 万条 × 1024 维，另取 1000 条查询；按语种分层 | 上游 Parquet 与 fbin 复用同一行号对照表。小样本覆盖数据准备、构建与检索 | 正式规模与跨架构性能 |
 
 ### 3.3 判定
 

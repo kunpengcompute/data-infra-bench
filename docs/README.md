@@ -30,3 +30,5 @@
 ## 3. 用例清单
 
 七条业务的任务路径及统一入口登记在 [primary_review.json](../configs/pipelines/primary_review.json)。
+
+运行 `python scripts/pipelines/export_benchmark_spec.py --all` 可查看这七条用例的算子链。用 `--case-id BM-AD-05` 可查看单条用例，导出沿用统一入口登记的任务版本。

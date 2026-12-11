@@ -34,4 +34,4 @@ def test_target_and_current_data_remain_separate():
                for k, r in rows.items() if k in ("text", "image", "audio", "video", "pdf"))
     assert "common_voice_22_0" in rows["audio"]["target_dataset"]
     assert "raw" in rows["pdf"]["unverified"][0].lower()
-    assert "200000000" in rows["vector"]["target_dataset"]
+    assert "10000000" in rows["vector"]["target_dataset"]

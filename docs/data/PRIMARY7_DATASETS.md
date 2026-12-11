@@ -12,7 +12,7 @@
 |---|---|---|
 | 数据集合同 | `configs/pipelines/primary7_datasets.json` | 规定每条的上游来源、原始目录结构、解包规则、保留与排除的扩展名、样本 ID 规则、固定输出路径和读取它的任务版本 |
 | 构建工具 | `scripts/data/primary7_datasets.py`（逻辑在 `runner/primary7_datasets.py`） | `plan`：打印合同；`download`：下载上游文件；`build`：解包并写出固定输入和建表记录；`check`：核对输出与建表记录 |
-| 任务版本 | 见 §2 "任务"列 | 读合同规定的固定路径；旧版本保留在 `primary_review.json` 的 `previous_tasks` |
+| 任务版本 | 见 §2「任务」列 | 按 `primary_review.json` 登记的任务版本读取约定路径 |
 
 合同中的格式已用五个数据集的真实上游样本核对过。规则如下，**不得**在运行时变更：
 
@@ -32,7 +32,7 @@
 | BM-VID-01 | Open-Sora-Plan v1.1.0 `pixabay_v2_tar` | `raw/open_sora_plan/pixabay_v2_tar/folder_*.tar.gz` | `fixtures/primary7/open_sora_plan_pixabay_video.lance` | `tasks/video_scene_split_etl_v1.json` | `video` |
 | BM-PDF-01 | `pixparse/pdfa-eng-wds` | `raw/pdfa_eng_wds/pdfa-eng-train-*.tar` | `fixtures/primary7/pdfa_eng_pdf_manifest.jsonl` | `tasks/pipeline_pdf_full_min_v1.json` | `pdf` |
 | BM-AD-05 | nuScenes | 按 [扩展链手册](../ops/EXTENDED_PIPELINES.md) | 由父入口构建 | `tasks/pipeline_ad_video.json` | `ads --nusc-root …` |
-| BM-VEC-01 | Cohere v3，2 亿 × 1024 | 按 [扩展链手册](../ops/EXTENDED_PIPELINES.md) | 向量检索工作目录 | `tasks/pipeline_lance_vector_search_v1.json` | `vector --work-dir …` |
+| BM-VEC-01 | Cohere v3，1024 维 | 按[向量检索准备说明](../ops/NATIVE_EXECUTION.md#向量检索) | 向量检索工作目录 | `tasks/pipeline_lance_vector_search_v1.json` | `vector --work-dir …` |
 
 前五条的统一入口不需要再传输入路径：任务已固定读取上表的输出。`--objects-lance`、`--pdf-manifest` 仍可用于诊断，不用于正式对比。
 

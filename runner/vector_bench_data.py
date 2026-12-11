@@ -1,22 +1,8 @@
-"""向量检索验收的数据准备：Cohere v3 分片 → 选取计划 → Lance 库表 + 查询集 + 过滤用索引。
+"""准备 Cohere v3 的 Lance 库表、查询集和过滤索引。
 
-不计入被测指标。正式环境须用 V0（原生）构建的 Python 环境执行，保证三个版本读同一份数据与标量索引。
-
-选取规则（docs/ops/EXTENDED_PIPELINES.md §2.1）：
-- prefix（正式）：按语言顺序整语言纳入、文件名顺序、行顺序，取前 N+Q 行；
-- stratified（Pilot / 冒烟）：按数据卡段落数占比给每种语言配额，各取其前若干行，共 N+Q 行。
-随后在这 N+Q 行内按语言分层、固定种子抽 Q 条作查询，其余 N 条入库（row_id 按选取顺序 0…N−1）。
-查询与库内语言分布一致且不在库内。
-
-空间属性：数据集无坐标，按 row_id 的计数器哈希确定性生成（与分批方式无关），多中心聚集分布。
-
-数据源两种（任务 dataset.source）：
-- parquet（默认）：HF 原始分片 <语言>/<NNNN>.parquet，读 _id 与 emb；
-- fbin：存储机上 download_cohere_v3.py 写出的 base.fbin + query.fbin（按仓库路径排序、原行序只读 emb：
-  前 2 亿行为 base，紧接的 1000 行为 query；两文件首尾相接视为一个连续行序列）。
-  语种按 configs/vector/cohere_v3_fbin_rowmap.json 的行号对照表还原，_id 读自同序的附带文件
-  （scripts/data/fetch_cohere_v3_ids.py 从同一 HF 版本只读 _id 列，按源分片存 ids/<语言>/<NNNN>.parquet）；
-  选取、抽查询、写表、过滤索引与 parquet 源完全相同。
+固定输入任务用行号对照表确定分片、分层配额和行序。直接读 Parquet 时从分片取 `_id` 和
+`emb`。复用 fbin 时从连续的向量文件读 `emb`，从同序的附带文件读 `_id`。抽取查询使用
+同一个随机种子，查询行从库表排除。用于空间过滤的坐标由行号确定性生成。
 """
 from __future__ import annotations
 
@@ -31,7 +17,7 @@ from typing import Any, Iterable, Iterator
 
 import numpy as np
 
-# 数据卡语言表（段落数降序）前 27 种：正式 2 亿的选取范围（2026-11-10 核对）
+# 未指定行号对照表时使用数据卡的语种权重。
 COHERE_V3_LANG_COUNTS: dict[str, int] = {
     "en": 41488110, "de": 20772081, "fr": 17813768, "ru": 13734543, "es": 12905284, "it": 10462162,
     "ceb": 9818657, "uk": 6901192, "ja": 6626537, "nl": 6101353, "pl": 5973650, "pt": 5637930,
@@ -285,6 +271,21 @@ def scan_fbin(rowmap: dict[str, Any], fbin_rows: int) -> tuple[dict[str, list[tu
     return available, offsets
 
 
+def mapped_selection(available: dict[str, list[tuple[str, int]]], langs: list[str] | None,
+                     total: int, mode: str) -> tuple[list[str], list[Segment]]:
+    selected_langs = list(available) if langs is None else langs
+    missing = [lang for lang in selected_langs if lang not in available]
+    if missing:
+        raise ValueError(f"Cohere 数据源缺少语言：{missing}")
+    return selected_langs, selection_plan(available, selected_langs, total, mode, weights="available")
+
+
+def mapped_parquet_selection(rowmap: dict[str, Any], langs: list[str] | None,
+                            total: int, mode: str) -> tuple[list[str], list[Segment]]:
+    available, _ = scan_fbin(rowmap, rowmap["base_rows"] + rowmap["query_rows"])
+    return mapped_selection(available, langs, total, mode)
+
+
 def _id_lang(doc_id: str) -> str:
     """20231101.be-x-old_807_0 → be-x-old。"""
     return doc_id.split(".", 1)[1].rsplit("_", 2)[0]
@@ -527,18 +528,26 @@ def prepare(source_dir: Path, out_dir: Path, *, langs: list[str] | None, base_ro
     import lance
 
     out_dir.mkdir(parents=True, exist_ok=False)
-    kind = (source or {}).get("kind", "parquet")
+    source = source or {}
+    kind = source.get("kind", "parquet")
     fb = None
+    rowmap = None
     if kind == "fbin":
         fb = _fbin_source(source_dir, source)
-        available = fb["available"]
-        langs = langs or list(available)                     # fbin 顺序（按仓库路径排序）
-        missing = [l for l in langs if l not in available]
-        if missing:
-            raise ValueError(f"fbin 中没有这些语言：{missing}")
-        segs = selection_plan(available, langs, base_rows + n_queries, mode, weights="available")
+        langs, segs = mapped_selection(fb["available"], langs, base_rows + n_queries, mode)
         check_fbin_ids(fb["ids_dir"], fb["rowmap"], segs)
         pieces = _iter_selected_fbin(fb["vectors"], fb["ids_dir"], fb["offsets"], segs)
+    elif kind == "parquet" and source.get("rowmap"):
+        import pyarrow.parquet as pq
+
+        rowmap = load_fbin_rowmap(Path(source["rowmap"]))
+        langs, segs = mapped_parquet_selection(rowmap, langs, base_rows + n_queries, mode)
+        expected_rows = dict(rowmap["files"])
+        for seg in segs:
+            rows = pq.ParquetFile(source_dir / seg.file).metadata.num_rows
+            if rows != expected_rows[seg.file]:
+                raise ValueError(f"{seg.file} 有 {rows} 行，行号对照表要求 {expected_rows[seg.file]} 行")
+        pieces = None
     elif kind == "parquet":
         langs = langs or list(COHERE_V3_LANG_COUNTS)
         available = scan_source(source_dir, langs)
@@ -555,6 +564,9 @@ def prepare(source_dir: Path, out_dir: Path, *, langs: list[str] | None, base_ro
     if fb is None:
         source_record = {"kind": "parquet",
                          "source_sha256": {f: sha256_file(source_dir / f) for f in used_files} if hash_sources else None}
+        if rowmap is not None:
+            source_record.update(repo=rowmap["repo"], revision=rowmap["revision"],
+                                 rowmap_sha256=sha256_file(Path(source["rowmap"])))
     else:
         source_record = {
             "kind": "fbin", "repo": fb["rowmap"]["repo"], "revision": fb["rowmap"]["revision"],

@@ -79,7 +79,9 @@ python scripts/pipelines/run_primary_pipeline.py ads --profile smoke \
 
 查看 `run/ads-b1/ads/result.json` 内的 `timing.video_processing.b1c` 和 `workflow.routes.b1c.results`，分别核对视频处理窗口和逐目标像素。引擎对照须另备匹配的媒体宿主、引擎和媒体准备工具，并显式传入 `--media-python`、`--media-fork-root` 和 `--media-tools-dir`。该目录须含与宿主版本配套的 `build_ad_video_media_reference.py` 和 `capture_ad_video_media_build_record.py`。
 
-向量 `run` 默认选 V0。先按任务的固定输入准备 Lance、条件和真值，随后用 `--python V0=/path/to/python` 运行。需要增加优化版本时，再给 `--opt-build identity.json --python OPT=/path/to/opt/python`。正式任务的分区数须先由 Pilot 确定；fbin 数据的行号映射及同序 ID 均须保留。
+### 向量检索
+
+向量 `run` 默认选 V0。先按任务声明的输入准备 Lance、过滤条件和真值，再用 `--python V0=/path/to/python` 运行。需要增加优化版本时，提供 `--opt-build identity.json --python OPT=/path/to/opt/python`。使用 fbin 输入时，保留行号映射及同序 ID。
 
 以下命令在 Bash 中运行。示例使用项目 Python 环境准备数据和真值，索引构建与检索使用单独构建的 V0 环境。工作目录需位于支持文件页缓存测量的本地文件系统，当前账号须有运行所选资源档的权限。
 
@@ -106,4 +108,29 @@ python "$entry" run "${args[@]}" --machine devbox --python "V0=$vector_root/venv
 python "$entry" report --out "$vector_root/out"
 ```
 
-已有固定版本 V0 环境时可以直接向 `--python` 提供它的解释器。结果目录中的 `failures.json` 记录执行失败步骤，`report.md` 按实际查询格展示召回及资源校验结果。Pilot 和正式输入改用各自 task 声明的 fbin、行映射与同序 ID。
+已有固定版本 V0 环境时，可以向 `--python` 提供它的解释器。`failures.json` 记录失败步骤，`report.md` 展示召回及资源校验结果。
+
+正式任务从固定版本的 Cohere v3 分层取 1000 万条库向量和 1000 条查询。按下列命令获取任务需要的公开分片并构建输入。Pilot 使用同样的方法，将 `task` 改为 `tasks/pipeline_lance_vector_search_pilot.json`，另用一个工作目录。
+
+```bash
+set -e
+entry=scripts/pipelines/run_lance_vector_bench.py
+task=tasks/pipeline_lance_vector_search_v1.json
+vector_root="$PWD/run/vector-formal"
+mkdir -p "$vector_root"
+python "$entry" source-files --task "$task" > "$vector_root/source-files.json"
+mapfile -t source < <(python -c 'import json, sys; p = json.load(open(sys.argv[1])); print(p["repo"], p["revision"], *p["files"], sep="\n")' "$vector_root/source-files.json")
+((${#source[@]} > 2))
+includes=()
+for shard in "${source[@]:2}"; do includes+=(--include "$shard"); done
+python scripts/data/hf_snapshot_download.py "${source[0]}" --revision "${source[1]}" \
+  --endpoint https://huggingface.co --local-dir "$vector_root/source" "${includes[@]}"
+args=(--task "$task" --work-dir "$vector_root/work")
+python "$entry" prepare "${args[@]}" --parquet --source-dir "$vector_root/source"
+python "$entry" conditions "${args[@]}"
+python "$entry" truth "${args[@]}"
+python scripts/pipelines/run_primary_pipeline.py vector --profile cross_arch \
+  --work-dir "$vector_root/work" --machine kunpeng950 --out-dir "$vector_root/out"
+```
+
+在 AMD 主机上将 `--machine` 改为 `epyc9654`。运行统一入口的 Python 应加载配置登记的 V0，也可显式指定 `--vector-python V0=/path/to/venv-V0/bin/python`。已有配套 fbin 和 ID 文件时，`prepare` 可直接读取该目录，省略 `--parquet`。公开入口测量 V0 的构建和查询指标，优化对比需要另行提供 OPT 环境。

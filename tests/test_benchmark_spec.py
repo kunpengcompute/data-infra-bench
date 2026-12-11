@@ -13,6 +13,10 @@ def test_full_coverage_seven_pipelines():
     allspec = bs.compile_all()
     assert allspec["n_pipelines"] == 7
     assert len(allspec["pipelines"]) == 7
+    for entry in bs.load_inventory():
+        spec = bs.compile_case_spec(entry["case_id"])
+        assert spec["task"] == entry["task"]
+        assert spec == allspec["pipelines"][spec["pipeline_id"]]
     # 每个执行算子都有来源、资源形状、层级归属(DoD)
     for spec in allspec["pipelines"].values():
         assert spec["layer"] in ("core_business", "framework_parity", "engine_best", "specialized")

@@ -87,18 +87,37 @@ def opt_candidate_profile(cfg: dict, task: dict, identity: dict) -> tuple[dict, 
 
 
 def cmd_prepare(a, cfg, task) -> int:
-    from runner.vector_bench_data import COHERE_V3_LANG_COUNTS, prepare
+    from runner.vector_bench_data import prepare
 
     d = task["dataset"]
     source = dict(d.get("source") or {"kind": "parquet"})
     if source.get("rowmap"):
         source["rowmap"] = str(ROOT / source["rowmap"])       # 对照表随代码入库，按仓库路径解析
+    if a.parquet:
+        if not source.get("rowmap"):
+            raise ValueError("--parquet requires a task with a pinned Cohere row map")
+        source["kind"] = "parquet"
     manifest = prepare(Path(a.source_dir), Path(a.work_dir), langs=d.get("langs") or None,
                        base_rows=int(d["base_rows"]), n_queries=int(d["queries"]), mode=d["mode"],
                        seed=int(d["seed"]), geo_cfg=cfg["geo"], rows_per_file=int(d["rows_per_file"]),
                        data_storage_version=d["data_storage_version"], hash_sources=not a.no_hash,
                        source=source)
     print(json.dumps({"counts": manifest["counts"], "filter_indexes": manifest["filter_indexes"]}, ensure_ascii=False))
+    return 0
+
+
+def cmd_source_files(a, cfg, task) -> int:
+    from runner.vector_bench_data import load_fbin_rowmap, mapped_parquet_selection
+
+    dataset = task["dataset"]
+    rowmap_path = (dataset.get("source") or {}).get("rowmap")
+    if not rowmap_path:
+        raise ValueError("source-files requires a task with a pinned Cohere row map")
+    rowmap = load_fbin_rowmap(ROOT / rowmap_path)
+    _, segments = mapped_parquet_selection(rowmap, dataset.get("langs") or None,
+                                           dataset["base_rows"] + dataset["queries"], dataset["mode"])
+    print(json.dumps({"repo": rowmap["repo"], "revision": rowmap["revision"],
+                      "files": sorted({segment.file for segment in segments})}, indent=2))
     return 0
 
 
@@ -273,12 +292,15 @@ def cmd_report(a, cfg, task) -> int:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
+    sources = sub.add_parser("source-files", help="List the public parquet shards needed for a pinned task")
+    sources.add_argument("--task", required=True)
     for name in ("prepare", "conditions", "truth", "run"):
         p = sub.add_parser(name)
         p.add_argument("--task", required=True)
         p.add_argument("--work-dir", required=True)
         if name == "prepare":
             p.add_argument("--source-dir", required=True)
+            p.add_argument("--parquet", action="store_true", help="Read the pinned shards directly instead of fbin")
             p.add_argument("--no-hash", action="store_true", help="不计算源文件 sha256，只核对文件头、行数与版本记录（2 亿行 fbin 约 819 GB，逐字节哈希耗时数十分钟）")
         if name == "run":
             p.add_argument("--machine", required=True)
@@ -310,7 +332,7 @@ def main(argv: list[str] | None = None) -> int:
     if getattr(a, "opt_build", None):
         cfg, task = opt_candidate_profile(cfg, task, _load(a.opt_build))
         task["opt_identity_sha256"] = _sha(a.opt_build)
-    return {"prepare": cmd_prepare, "conditions": cmd_conditions, "truth": cmd_truth, "run": cmd_run,
+    return {"source-files": cmd_source_files, "prepare": cmd_prepare, "conditions": cmd_conditions, "truth": cmd_truth, "run": cmd_run,
             "report": cmd_report}[a.cmd](a, cfg, task)
 
 

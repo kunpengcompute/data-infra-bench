@@ -109,6 +109,28 @@ def test_fbin_stratified_uses_available_rows(tmp_path):
     assert per_lang == {"ab": 30, "ace": 45}
 
 
+def test_mapped_parquet_matches_stratified_fbin(tmp_path):
+    pytest.importorskip("lance")
+    import pyarrow.parquet as pq
+
+    hf, fb, rowmap, _ = _sources(tmp_path)
+    args = {"mode": "stratified", "base_rows": 24}
+    old = _prepare(fb, tmp_path / "old", {"kind": "fbin", "rowmap": str(rowmap)}, **args)
+    # The plan needs only the first shard per language, even though the row map includes more files.
+    (hf / "ace/0001.parquet").unlink()
+    source = {"kind": "parquet", "rowmap": str(rowmap)}
+    new = _prepare(hf, tmp_path / "new", source, **args)
+    assert old["selection"] == new["selection"]
+    assert new["source"]["revision"] == REV
+    assert _table(tmp_path / "old").equals(_table(tmp_path / "new"))
+    np.testing.assert_array_equal(np.load(tmp_path / "old/queries.npy"), np.load(tmp_path / "new/queries.npy"))
+
+    shard = hf / "ace/0000.parquet"
+    pq.write_table(pq.read_table(shard).slice(0, 24), shard)
+    with pytest.raises(ValueError, match="行号对照表要求"):
+        _prepare(hf, tmp_path / "wrong", source, **args)
+
+
 def test_fbin_rejects_misaligned_ids(tmp_path):
     pytest.importorskip("lance")
     import pyarrow as pa

@@ -164,7 +164,7 @@
       "task": "tasks/pipeline_lance_vector_search_v1.json",
       "entry": "scripts/pipelines/run_lance_vector_bench.py",
       "current_fixture": "Closure smoke: 12000 real Cohere rows, 24 held-out queries; five independent builds",
-      "target_dataset": "CohereLabs/wikipedia-2023-11-embed-multilingual-v3; 200000000 rows x 1024 dimensions",
+      "target_dataset": "CohereLabs/wikipedia-2023-11-embed-multilingual-v3; 10000000 rows x 1024 dimensions",
       "target_connected": false,
       "default_implementation": "Public Lance V0",
       "candidate": "run_lance_vector_bench.py run --opt-build: independently identified OPT environment; no mandatory PCA/SVE",

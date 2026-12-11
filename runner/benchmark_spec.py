@@ -1,19 +1,6 @@
-"""可执行 Benchmark Spec 编译器(C2)。
+"""从公开用例清单、任务文件和算子注册表生成 Benchmark Spec。
 
-把现有事实源(task = pipeline 组成、registry.OperatorMeta = 算子元数据、op_source_policy = 来源、
-parallelism_policy = 结构分类)编译成统一 Spec,展开层级:
-
-    业务 Pipeline → 业务阶段/业务算子 → 实际执行算子 → 微操作标签 → 资源形状
-
-约束(设计):
-- **不新建第二套算子注册表**:算子元数据全取自 registry.OPERATOR_CATALOG(OperatorMeta);
-  业务阶段/微操作标签已扩为 OperatorMeta 的可选字段(registry._BUSINESS_META 合并进去)。
-- 结构分类复用 parallelism_policy.pipeline_spec_from_steps + classify_axis,不重写。
-- 微操作是**可审计标签**,不是独立耗时(本轮只编标签,不拆虚构耗时)。
-- 未知 dj_ops / 缺业务元数据 / 层级无法解析 → **loud fail**。
-- 本轮不改 task 语义、不改运行结果 schema、不解封 perf、不把 spec 指纹写进运行产物。
-
-输出稳定、可排序、可 diff(dict 键排序 + 算子按 task 顺序 + micro_ops 保序)。
+结构分类复用 `parallelism_policy`。微操作作为标签输出，实测耗时按执行算子记录。
 """
 from __future__ import annotations
 
@@ -21,21 +8,19 @@ import json
 from pathlib import Path
 from typing import Any
 
+from runner.primary_launch import load_inventory
+
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _CLASSIFICATION = _REPO_ROOT / "configs" / "pipeline_classification.json"
 _LAYERS = ("core_business", "framework_parity", "engine_best", "specialized")
 
 
 def _load_classification() -> dict[str, list[str]]:
-    return json.loads(_CLASSIFICATION.read_text())
+    return json.loads(_CLASSIFICATION.read_text(encoding="utf-8"))
 
 
 def all_pipeline_ids() -> list[str]:
-    cls = _load_classification()
-    ids: list[str] = []
-    for layer in _LAYERS:
-        ids.extend(cls.get(layer) or [])
-    return ids
+    return [Path(row["task"]).stem for row in load_inventory()]
 
 
 def _layer_of(pipeline_id: str, cls: dict[str, list[str]]) -> str:
@@ -77,15 +62,30 @@ def _structural(steps: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def compile_pipeline_spec(pipeline_id: str) -> dict[str, Any]:
-    """编译单条 pipeline 的可执行 Spec。未知算子/缺元数据/层级无法解析 → loud fail。"""
+    """按任务文件名编译公开用例的 Spec。"""
+    for row in load_inventory():
+        if Path(row["task"]).stem == pipeline_id:
+            return _compile_spec(row)
+    raise ValueError(f"任务 {pipeline_id!r} 未在公开用例清单中登记")
+
+
+def compile_case_spec(case_id: str) -> dict[str, Any]:
+    """按业务用例编号编译 Spec，沿用统一入口登记的任务版本。"""
+    for row in load_inventory():
+        if row["case_id"] == case_id:
+            return _compile_spec(row)
+    raise ValueError(f"未知公开用例 {case_id!r}")
+
+
+def _compile_spec(row: dict[str, Any]) -> dict[str, Any]:
     from registry import OPERATOR_CATALOG
-    cls = _load_classification()
-    layer = _layer_of(pipeline_id, cls)
+    task_path = _REPO_ROOT / row["task"]
+    pipeline_id = task_path.stem
+    layer = _layer_of(pipeline_id, _load_classification())
     modality = _modality_of(pipeline_id)
-    task_path = _REPO_ROOT / "tasks" / f"{pipeline_id}.json"
     if not task_path.exists():
         raise FileNotFoundError(f"pipeline {pipeline_id!r} 缺 task 文件: {task_path}")
-    steps = json.loads(task_path.read_text()).get("pipeline") or []
+    steps = json.loads(task_path.read_text(encoding="utf-8")).get("pipeline") or []
     if not steps:
         raise ValueError(f"pipeline {pipeline_id!r} 无算子步骤")
 
@@ -112,7 +112,9 @@ def compile_pipeline_spec(pipeline_id: str) -> dict[str, Any]:
         })
     return {
         "spec_version": "c2.v1",
+        "case_id": row["case_id"],
         "pipeline_id": pipeline_id,
+        "task": row["task"],
         "layer": layer,
         "modality": modality,
         "n_operators": len(operators),
@@ -122,8 +124,8 @@ def compile_pipeline_spec(pipeline_id: str) -> dict[str, Any]:
 
 
 def compile_all() -> dict[str, Any]:
-    """编译全部 七条;任一条失败即抛(全覆盖 + loud fail)。"""
-    specs = {pid: compile_pipeline_spec(pid) for pid in all_pipeline_ids()}
+    """编译统一入口登记的全部业务用例。"""
+    specs = {Path(row["task"]).stem: _compile_spec(row) for row in load_inventory()}
     # 汇总:各业务阶段/微操作/资源形状的算子计数(可 diff 的稳定摘要)
     stage_counts: dict[str, int] = {}
     micro_counts: dict[str, int] = {}
