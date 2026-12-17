@@ -1,0 +1,41 @@
+{
+  "task_id": "pipeline_lance_vector_search@v1",
+  "description": "Cohere v3 向量检索，1000 万条 1024 维向量。构建使用 B 档，纯向量 Top24 查询使用 R1 档。默认运行公开 Lance V0。",
+  "dataset": {
+    "langs": null,
+    "mode": "stratified",
+    "base_rows": 10000000,
+    "queries": 1000,
+    "seed": 20261110,
+    "rows_per_file": 1048576,
+    "data_storage_version": "2.1",
+    "source": {"kind": "fbin", "rowmap": "configs/vector/cohere_v3_fbin_rowmap.json"},
+    "_source_note": "可按公开分片清单直接读取 Parquet，也可复用已有 fbin 和同序 ID。两种方式按同一行号对照表选取输入。"
+  },
+  "pipeline": [
+    {"dj_ops": "lance_vector_index_build", "category": "stage", "notes": "建索引（build_tier，build_repeats 次独立构建）"},
+    {"dj_ops": "lance_vector_search", "category": "stage", "notes": "检索：nprobes 扫描、召回、端到端与过滤核对（tiers）"}
+  ],
+  "num_partitions": 4096,
+  "tiers": [
+    "R1"
+  ],
+  "build_tier": "B",
+  "matrix": {
+    "k": [24],
+    "scenarios": ["vector"],
+    "probe_modes": ["fixed"],
+    "num_bits": [2],
+    "pca_dimensions": [],
+    "nprobes_grid": [256, 320, 384, 448, 512],
+    "refine_grid": [null]
+  },
+  "build_repeats": 3,
+  "sweep_queries": 200,
+  "_sweep_queries_note": "nprobes 扫描点用前 200 条查询（只测检索与召回）；最终达标点用全部查询复测并测端到端与过滤核对",
+  "warmup_queries": 10,
+  "latency_cap_s": 10.0,
+  "build_timeout_s": 172800,
+  "query_timeout_s": 259200,
+  "truth_block_rows": 65536
+}

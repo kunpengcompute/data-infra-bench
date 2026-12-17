@@ -1,0 +1,120 @@
+{
+  "task_id": "pipeline_text_fineweb_minhash_lsh@v1",
+  "description": "TXT-02 v1: same operator chain as v0 on FineWeb-Edu (target dataset). Input is the fixed Lance built by scripts/data/primary7_datasets.py build text from the FineWeb-Edu parquet shards under raw/fineweb_edu (contract configs/pipelines/primary7_datasets.json).",
+  "comparison": {
+    "family": "text_neardup_minhash_lsh",
+    "variant": "native_minhash_lsh",
+    "semantic_contract": "row_counts",
+    "note": "Natural FineWeb input. Record output rows and real filter execution for both modes."
+  },
+  "input": {
+    "kind": "lance",
+    "path": "fixtures/primary7/text_fineweb_edu.lance",
+    "jsonl_mirror": "fixtures/primary7/text_fineweb_edu.jsonl",
+    "mirror_meta": "fixtures/primary7/text_fineweb_edu.mirror.meta.json",
+    "manifest_path": "fixtures/primary7/text_fineweb_edu.manifest.json",
+    "field": "text",
+    "id_field": "source_doc_id",
+    "_note": "source_doc_id is the 0-based ordinal over shards sorted by path, rows in file order; fineweb_id keeps the upstream id."
+  },
+  "pipeline": [
+    {
+      "dj_ops": "clean_html_mapper",
+      "category": "mapper"
+    },
+    {
+      "dj_ops": "clean_links_mapper",
+      "category": "mapper"
+    },
+    {
+      "dj_ops": "clean_email_mapper",
+      "category": "mapper"
+    },
+    {
+      "dj_ops": "clean_copyright_mapper",
+      "category": "mapper"
+    },
+    {
+      "dj_ops": "fix_unicode_mapper",
+      "category": "mapper"
+    },
+    {
+      "dj_ops": "punctuation_normalization_mapper",
+      "category": "mapper"
+    },
+    {
+      "dj_ops": "whitespace_normalization_mapper",
+      "category": "mapper"
+    },
+    {
+      "dj_ops": "text_length_filter",
+      "category": "filter",
+      "params": {
+        "min_len": 5,
+        "max_len": 100000
+      }
+    },
+    {
+      "dj_ops": "alphanumeric_filter",
+      "category": "filter",
+      "params": {
+        "min_ratio": 0.2
+      }
+    },
+    {
+      "dj_ops": "language_id_score_filter",
+      "category": "filter",
+      "params": {
+        "lang": "en",
+        "min_score": 0.1
+      }
+    },
+    {
+      "dj_ops": "perplexity_filter",
+      "category": "filter",
+      "params": {
+        "max_ppl": 1000000
+      }
+    },
+    {
+      "dj_ops": "document_minhash_deduplicator",
+      "category": "deduplicator",
+      "params": {
+        "tokenization": "space",
+        "window_size": 5,
+        "lowercase": true,
+        "num_permutations": 64,
+        "num_bands": 8,
+        "num_rows_per_band": 8
+      }
+    },
+    {
+      "dj_ops": "text_chunk_mapper",
+      "category": "mapper",
+      "params": {
+        "chunk_size": 256
+      }
+    },
+    {
+      "dj_ops": "write_lance",
+      "category": "sink",
+      "params": {
+        "output_uri": "fixtures/primary7_out/text_fineweb_edu_minhash_lsh_out.lance",
+        "mode": "overwrite"
+      }
+    }
+  ],
+  "engine_overrides": {
+    "materialize_policy": "end",
+    "use_ray": true,
+    "ray_num_cpus": 4,
+    "dj_np": 4,
+    "timing_tier": "p0",
+    "official_text_ops": true
+  },
+  "expected": {
+    "output_rows_lte_input_rows": true,
+    "minhash_num_permutations": 64,
+    "lsh_bands": 8
+  }
+}

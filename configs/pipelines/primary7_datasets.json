@@ -1,0 +1,308 @@
+{
+  "schema_version": 1,
+  "purpose": "Fixed input contract for the seven active pipelines: where each target dataset comes from, how its published archives are laid out under the data root, which members are kept, how sample IDs are derived, and the fixed output paths the task versions read. Built by scripts/data/primary7_datasets.py; formats verified against real upstream samples on 2026-11-19.",
+  "data_root_env": "VOLC_DE_BENCH_ROOT",
+  "datasets": {
+    "text": {
+      "case_id": "BM-TXT-02",
+      "dataset": "FineWeb-Edu",
+      "source": {
+        "type": "hf",
+        "repo": "HuggingFaceFW/fineweb-edu",
+        "include": [
+          "sample/10BT/*.parquet",
+          "sample/100BT/*.parquet"
+        ]
+      },
+      "raw_dir": "raw/fineweb_edu",
+      "format": "parquet",
+      "shard_glob": "**/*.parquet",
+      "columns": {
+        "text": "text",
+        "upstream_id": "id"
+      },
+      "id_rule": "source_doc_id = 0-based int64 ordinal over shards sorted by path relative to raw_dir, rows in file order; fineweb_id keeps the upstream id",
+      "output": {
+        "lance": "fixtures/primary7/text_fineweb_edu.lance",
+        "jsonl_mirror": "fixtures/primary7/text_fineweb_edu.jsonl",
+        "mirror_meta": "fixtures/primary7/text_fineweb_edu.mirror.meta.json",
+        "manifest": "fixtures/primary7/text_fineweb_edu.manifest.json",
+        "record": "fixtures/primary7/text_fineweb_edu.build.json"
+      },
+      "task": "tasks/pipeline_text_fineweb_minhash_lsh_v1.json",
+      "scale_estimate": {
+        "download": [
+          "sample/100BT/*.parquet"
+        ],
+        "build": {
+          "only": [
+            "sample/100BT/*.parquet"
+          ],
+          "limit": 10000000
+        },
+        "expected": {
+          "rows": 10000000,
+          "raw_gb": 31,
+          "_note": "sample/100BT 按路径排序的前 1000 万行（约前 14 个分片，每分片约 72.6 万行、2.2 GB）；按 cross_arch 单轮约 1 小时取定"
+        },
+        "throughput": "cross_arch (168 cores, 42 partitions): about 3050 rows/s from a two-point fit (200k and 600k rows)"
+      }
+    },
+    "image": {
+      "case_id": "BM-IMG-01",
+      "dataset": "WebVision 2.0",
+      "source": {
+        "type": "url",
+        "base_url": "https://data.vision.ee.ethz.ch/cvl/webvision2018/",
+        "files": [
+          "webvision_train_{00..32}.tar"
+        ],
+        "terms": "Images must not be redistributed"
+      },
+      "raw_dir": "raw/webvision2",
+      "format": "tar",
+      "archive_glob": "webvision_train_*.tar",
+      "extract_dir": "raw/webvision2/extracted",
+      "include_ext": [
+        ".jpg",
+        ".jpeg",
+        ".png"
+      ],
+      "exclude_ext": [
+        ".gif"
+      ],
+      "split_rule": "train",
+      "id_rule": "webvision2:<member path without extension>",
+      "dedupe": "sample_id; same image stored as .jpg and .png; keep first by sorted path",
+      "kind": "image",
+      "source_dataset": "webvision2",
+      "output": {
+        "lance": "fixtures/primary7/webvision2_image.lance",
+        "record": "fixtures/primary7/webvision2_image.build.json"
+      },
+      "task": "tasks/pipeline_image_full_min_v2.json",
+      "scale_estimate": {
+        "download": [
+          "webvision_train_00.tar",
+          "webvision_train_01.tar",
+          "webvision_train_02.tar",
+          "webvision_train_03.tar",
+          "webvision_train_04.tar",
+          "webvision_train_05.tar",
+          "webvision_train_06.tar",
+          "webvision_train_07.tar",
+          "webvision_train_08.tar",
+          "webvision_train_09.tar",
+          "webvision_train_10.tar",
+          "webvision_train_11.tar",
+          "webvision_train_12.tar",
+          "webvision_train_13.tar",
+          "webvision_train_14.tar",
+          "webvision_train_15.tar"
+        ],
+        "build": {
+          "only": [
+            "webvision_train_00.tar",
+            "webvision_train_01.tar",
+            "webvision_train_02.tar",
+            "webvision_train_03.tar",
+            "webvision_train_04.tar",
+            "webvision_train_05.tar",
+            "webvision_train_06.tar",
+            "webvision_train_07.tar",
+            "webvision_train_08.tar",
+            "webvision_train_09.tar",
+            "webvision_train_10.tar",
+            "webvision_train_11.tar",
+            "webvision_train_12.tar",
+            "webvision_train_13.tar",
+            "webvision_train_14.tar",
+            "webvision_train_15.tar"
+          ]
+        },
+        "expected": {
+          "rows": 8000000,
+          "raw_gb": 312,
+          "_note": "每包 50 万张，16 包共 800 万张；以正式运行实际行数为准。Lance 只存路径，磁盘约为原始包的 2 倍（包 + 解包）"
+        },
+        "throughput": "about 500k images per 19.5 GB tar (39 KB average); row-wise decode filters assumed linear"
+      }
+    },
+    "audio": {
+      "case_id": "BM-AUD-01",
+      "dataset": "Common Voice 22.0",
+      "source": {
+        "type": "hf",
+        "repo": "fsicoli/common_voice_22_0",
+        "include": [
+          "audio/*/*/*.tar",
+          "transcript/*/*.tsv"
+        ]
+      },
+      "raw_dir": "raw/common_voice_22_0",
+      "format": "tar",
+      "archive_glob": "audio/*/*/*.tar",
+      "extract_dir": "raw/common_voice_22_0/extracted",
+      "include_ext": [
+        ".mp3"
+      ],
+      "exclude_ext": [],
+      "split_rule": "<locale>/<subset> taken from audio/<locale>/<subset>/",
+      "subset_priority": [
+        "train",
+        "dev",
+        "test",
+        "validated",
+        "other",
+        "invalidated"
+      ],
+      "dedupe": "clip file name; validated overlaps train/dev/test, the first subset in subset_priority wins and duplicates are counted",
+      "id_rule": "common_voice_22_0:<clip file name without extension>",
+      "kind": "audio",
+      "source_dataset": "common_voice_22_0",
+      "output": {
+        "lance": "fixtures/primary7/common_voice_22_0_audio.lance",
+        "record": "fixtures/primary7/common_voice_22_0_audio.build.json"
+      },
+      "task": "tasks/audio_asr_prep_canonical_v1.json",
+      "scale_estimate": {
+        "download": [
+          "audio/*/dev/*_dev_0.tar",
+          "transcript/*/dev.tsv"
+        ],
+        "build": {
+          "only": [
+            "audio/*/dev/*_dev_0.tar"
+          ],
+          "per_split_limit": 800
+        },
+        "expected": {
+          "rows_max": 109600,
+          "raw_gb": 25,
+          "_note": "137 个语种 × 800；小语种 dev 条目不足，实际条数以建表记录为准"
+        },
+        "throughput": "all 137 locales, dev subset; the formal selection keeps the first 800 clips per locale by sample_id"
+      }
+    },
+    "video": {
+      "case_id": "BM-VID-01",
+      "dataset": "Open-Sora-Plan v1.1.0 pixabay_v2_tar",
+      "source": {
+        "type": "hf",
+        "repo": "LanguageBind/Open-Sora-Plan-v1.1.0",
+        "include": [
+          "pixabay_v2_tar/folder_*.tar.gz"
+        ]
+      },
+      "raw_dir": "raw/open_sora_plan",
+      "format": "tar.gz",
+      "archive_glob": "pixabay_v2_tar/folder_*.tar.gz",
+      "extract_dir": "raw/open_sora_plan/extracted",
+      "include_ext": [
+        ".mp4"
+      ],
+      "exclude_ext": [],
+      "split_rule": "train",
+      "id_rule": "open_sora_plan_pixabay:<member path without extension>",
+      "kind": "video",
+      "source_dataset": "open_sora_plan_pixabay",
+      "output": {
+        "lance": "fixtures/primary7/open_sora_plan_pixabay_video.lance",
+        "record": "fixtures/primary7/open_sora_plan_pixabay_video.build.json"
+      },
+      "task": "tasks/video_scene_split_etl_v1.json",
+      "scale_estimate": {
+        "download": [
+          "pixabay_v2_tar/folder_01.tar.gz",
+          "pixabay_v2_tar/folder_02.tar.gz",
+          "pixabay_v2_tar/folder_03.tar.gz"
+        ],
+        "build": {
+          "only": [
+            "pixabay_v2_tar/folder_01.tar.gz",
+            "pixabay_v2_tar/folder_02.tar.gz",
+            "pixabay_v2_tar/folder_03.tar.gz"
+          ],
+          "limit": 2400
+        },
+        "expected": {
+          "rows": 2400,
+          "raw_gb": 72,
+          "_note": "按 cross_arch 单轮约 1 小时折算约 2424 条取定；folder_01 有 1069 条，按样本 ID 前 2400 条跨 folder_01～03"
+        },
+        "throughput": "cross_arch (168 cores): about 2424 clips per hour; folder_01 holds 1069 clips"
+      }
+    },
+    "pdf": {
+      "case_id": "BM-PDF-01",
+      "dataset": "pixparse/pdfa-eng-wds",
+      "source": {
+        "type": "hf",
+        "repo": "pixparse/pdfa-eng-wds",
+        "include": [
+          "pdfa-eng-train-*.tar"
+        ]
+      },
+      "raw_dir": "raw/pdfa_eng_wds",
+      "format": "tar",
+      "archive_glob": "pdfa-eng-train-*.tar",
+      "extract_dir": "raw/pdfa_eng_wds/extracted",
+      "include_ext": [
+        ".pdf"
+      ],
+      "exclude_ext": [
+        ".json",
+        ".ocr",
+        ".tif"
+      ],
+      "split_rule": "train",
+      "id_rule": "<shard stem>/<WebDataset key>",
+      "kind": "pdf",
+      "source_dataset": "pdfa_eng_wds",
+      "output": {
+        "manifest": "fixtures/primary7/pdfa_eng_pdf_manifest.jsonl",
+        "record": "fixtures/primary7/pdfa_eng_pdf_manifest.build.json"
+      },
+      "task": "tasks/pipeline_pdf_full_min_v1.json",
+      "scale_estimate": {
+        "download": [
+          "pdfa-eng-train-000[0-9].tar",
+          "pdfa-eng-train-001[0-9].tar",
+          "pdfa-eng-train-002[0-9].tar",
+          "pdfa-eng-train-003[0-8].tar"
+        ],
+        "build": {
+          "only": [
+            "pdfa-eng-train-000[0-9].tar",
+            "pdfa-eng-train-001[0-9].tar",
+            "pdfa-eng-train-002[0-9].tar",
+            "pdfa-eng-train-003[0-8].tar"
+          ]
+        },
+        "expected": {
+          "rows": 46800,
+          "raw_gb": 34,
+          "_note": "按 cross_arch 单轮约 1 小时折算约 4.69 万份取定：分片 0000～0038，每分片 1200 份"
+        },
+        "throughput": "cross_arch (168 cores): about 46.9k docs per hour; 1200 docs per shard"
+      }
+    },
+    "ads": {
+      "case_id": "BM-AD-05",
+      "dataset": "nuScenes",
+      "unchanged": "Raw nuScenes images and metadata; the parent entry builds its own inputs (docs/ops/EXTENDED_PIPELINES.md)",
+      "scale_estimate": {
+        "note": "design tier s100, 15000 sample points; requires the full trainval archives"
+      }
+    },
+    "vector": {
+      "case_id": "BM-VEC-01",
+      "dataset": "Cohere v3 multilingual Wikipedia embeddings, 200000000 x 1024",
+      "unchanged": "Prepared by run_lance_vector_bench.py (docs/ops/EXTENDED_PIPELINES.md)",
+      "scale_estimate": {
+        "note": "200000000 x 1024 as required; num_partitions frozen by Pilot"
+      }
+    }
+  },
+  "scale_estimate_basis": "Fixed formal selection: one round of about 1 h on cross_arch, at most 2 h. Changing it requires a new baseline version."
+}

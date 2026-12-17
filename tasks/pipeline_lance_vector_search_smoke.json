@@ -1,0 +1,65 @@
+{
+  "task_id": "pipeline_lance_vector_search_smoke@v0",
+  "description": "本地主机冒烟：6 种小语种的真实 Cohere 分片按语言分层取 6 万条，只验证框架全流程，不出结论。",
+  "dataset": {
+    "langs": [
+      "gn",
+      "lez",
+      "mai",
+      "kv",
+      "pcd",
+      "zh-classical"
+    ],
+    "mode": "stratified",
+    "base_rows": 60000,
+    "queries": 100,
+    "seed": 20261110,
+    "rows_per_file": 16384,
+    "data_storage_version": "2.1"
+  },
+  "num_partitions": 64,
+  "matrix": {
+    "num_bits": [
+      1,
+      4
+    ],
+    "pca_dimensions": [
+      256
+    ],
+    "k": [
+      24,
+      1000
+    ],
+    "nprobes_grid": [
+      1,
+      2,
+      4,
+      8,
+      16,
+      32,
+      64
+    ],
+    "selectivities": [
+      0.1,
+      0.01,
+      0.001
+    ]
+  },
+  "machine_builds": {
+    "devbox": [
+      "V0"
+    ]
+  },
+  "tiers": [
+    "S"
+  ],
+  "build_tier": "S",
+  "sweep_queries": 50,
+  "_sweep_queries_note": "nprobes 扫描点用前 50 条查询（只测检索与召回）；最终达标点用全部查询复测并测端到端与过滤核对",
+  "warmup_queries": 5,
+  "latency_cap_s": 5.0,
+  "build_timeout_s": 1800,
+  "query_timeout_s": 3600,
+  "truth_block_rows": 16384,
+  "_machine_builds_note": "默认只运行公开 V0；--opt-build 显式启用第二个版本。"
+}

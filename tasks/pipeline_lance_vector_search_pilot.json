@@ -1,0 +1,32 @@
+{
+  "task_id": "pipeline_lance_vector_search_pilot@v0",
+  "description": "Cohere v3 向量检索 Pilot，按语种分层取 1000 万条，用于检查索引配置、召回与资源开销。",
+  "dataset": {
+    "langs": null,
+    "mode": "stratified",
+    "base_rows": 10000000,
+    "queries": 1000,
+    "seed": 20261110,
+    "rows_per_file": 1048576,
+    "data_storage_version": "2.1",
+    "source": {"kind": "fbin", "rowmap": "configs/vector/cohere_v3_fbin_rowmap.json"},
+    "_source_note": "可直接读取固定版本的 Parquet，或复用已有 fbin 和同序 ID。"
+  },
+  "pipeline": [
+    {"dj_ops": "lance_vector_index_build", "category": "stage", "notes": "建索引（build_tier，build_repeats 次独立构建）"},
+    {"dj_ops": "lance_vector_search", "category": "stage", "notes": "检索：nprobes 扫描、召回、端到端与过滤核对（tiers）"}
+  ],
+  "num_partitions": 4096,
+  "_num_partitions_note": "采用与正式任务相同的 4096 分区。",
+  "tiers": ["R1"],
+  "build_tier": "B",
+  "_tiers_note": "与正式任务 v1 相同：建索引 B 档 16 核 / 32 GiB，检索固定 R1 档 12 核 / 6 GiB；R2 / R3 不再测量",
+  "build_repeats": 3,
+  "_build_repeats": "Pilot 至少 3 次独立构建，用于估计建索引波动与成本，再定正式次数",
+  "sweep_queries": 100,
+  "warmup_queries": 10,
+  "latency_cap_s": 10.0,
+  "build_timeout_s": 43200,
+  "query_timeout_s": 86400,
+  "truth_block_rows": 65536
+}

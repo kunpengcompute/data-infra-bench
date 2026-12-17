@@ -1,0 +1,31 @@
+# P0 核心（优先下载；逐包下载，单个失败不阻断）
+lance-namespace>=0.8.5,<0.9
+lance-namespace-urllib3-client
+maturin>=1.4
+setuptools
+wheel
+pip
+packaging
+tqdm
+typing-extensions
+fsspec==2023.5.0
+PyYAML
+loguru
+jsonargparse[signatures]
+datasets>=2.19.0
+pandas
+jsonlines
+multiprocess==0.70.16
+dill==0.3.8
+psutil
+pydantic>=2.0
+regex
+beautifulsoup4
+selectolax<1.0  # DJ 1.5.2 clean_html_mapper 用 selectolax.parser，1.0 起该模块被移除
+tabulate
+requests
+httpx
+tomli
+tomli-w
+dep-logic
+rank-bm25>=0.2.2

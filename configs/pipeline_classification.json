@@ -1,0 +1,23 @@
+{
+  "core_business": [
+    "pipeline_text_fineweb_minhash_lsh_v1",
+    "audio_asr_prep_canonical_v1",
+    "video_scene_split_etl_v1",
+    "pipeline_pdf_full_min_v1"
+  ],
+  "engine_best": [
+    "pipeline_image_full_min_v2"
+  ],
+  "framework_parity": [],
+  "specialized": [
+    "pipeline_ad_video",
+    "pipeline_lance_vector_search_v1"
+  ],
+  "deep_extension": [
+    "pipeline_ad_video",
+    "pipeline_ad_video_rosbag_ingest",
+    "pipeline_ad_video_gop_dataloader"
+  ],
+  "divergent_candidate": [],
+  "legacy_debug_prefixes": []
+}

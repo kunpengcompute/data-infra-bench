@@ -1,0 +1,126 @@
+"""近重复 fixture 构建（纯函数）与按 ID 期望核对、golden 合同接入。"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from runner.golden_acceptance import check_golden, validate_contract
+from runner.id_expectations import compare_kept_ids
+
+ROOT = Path(__file__).parents[1]
+
+
+def test_compare_kept_ids_reports_each_kind_of_mismatch():
+    exp = {"id_field": "source_doc_id", "expected_kept_ids": [0, 2], "expected_dropped_ids": [1, 3]}
+    assert compare_kept_ids(exp, [0, 2, 2])["ok"]                              # chunk duplicates are fine
+    bad = compare_kept_ids(exp, [0, 1, 9])
+    assert not bad["ok"]
+    assert (bad["missing_expected_kept"], bad["kept_but_expected_dropped"], bad["unknown_ids"]) == (1, 1, 1)
+
+
+def test_golden_contract_enforces_id_expectations():
+    contract = {"pipeline_id": "p", "lance_outputs": ["x.lance"],
+                "id_expectations": {"expected": "e.json", "manifest": "m.json", "id_field": "source_doc_id"}}
+    assert validate_contract(contract) == []
+    assert validate_contract({"pipeline_id": "p", "lance_outputs": ["x.lance"],
+                              "id_expectations": {"expected": "e.json", "id_field": "source_doc_id"}})
+    base = {"status": "ok", "output_rows": 2, "lance_readable": True}
+    ok = {"readable": True, **compare_kept_ids(
+        {"expected_kept_ids": [0], "expected_dropped_ids": [1]}, [0])}
+    assert not [e for e in check_golden(contract, {**base, "id_expectation": ok}) if "ID" in e]
+    wrong = {"readable": True, **compare_kept_ids(
+        {"expected_kept_ids": [0], "expected_dropped_ids": [1]}, [0, 1])}
+    assert any("按 ID 期望不符" in e for e in check_golden(contract, {**base, "id_expectation": wrong}))
+    assert any("无法按 ID 核对" in e for e in check_golden(contract, base))
+
+
+def test_public_text_contract_reads_the_declared_sink():
+    name = "pipeline_text_fineweb_minhash_lsh_v1"
+    task = json.loads((ROOT / "tasks" / f"{name}.json").read_text())
+    golden = json.loads((ROOT / "configs/golden_acceptance.json").read_text())
+    assert golden["pipelines"][name]["lance_outputs"] == [task["pipeline"][-1]["params"]["output_uri"]]
+
+
+def _fixture_files(tmp_path, kept=(0,), dropped=(1,)):
+    from runner.id_expectations import file_sha256
+
+    exp = tmp_path / "f.expected.json"
+    exp.write_text(json.dumps({"id_field": "source_doc_id", "expected_kept_ids": list(kept),
+                               "expected_dropped_ids": list(dropped)}))
+    man = tmp_path / "f.manifest.json"
+    man.write_text(json.dumps({"expected_sha256": file_sha256(exp)}))
+    return exp, man
+
+
+class _View:
+    def __init__(self, ids):
+        self._ids = ids
+
+    def count_rows(self):
+        return len(self._ids)
+
+    def schema(self):
+        return None
+
+    def column_values(self, name):
+        assert name == "source_doc_id"
+        return list(self._ids)
+
+
+def _observe(tmp_path, exp, man, ids, versions=None, seen=None):
+    from runner.golden_extract import extract_observed
+
+    def reader(path, version=None):
+        if seen is not None:
+            seen.append(version)
+        return _View(ids)
+
+    contract = {"pipeline_id": "p", "lance_outputs": ["out.lance"],
+                "id_expectations": {"expected": str(exp), "manifest": str(man), "id_field": "source_doc_id"}}
+    run = {"status": "ok", "lance_outputs": {"main": "out.lance"}, "primary_output": "main"}
+    if versions:
+        run["lance_output_versions"] = versions
+    return extract_observed(run, contract, root=str(tmp_path), lance_reader=reader)["id_expectation"]
+
+
+def test_golden_rejects_a_modified_expected_file(tmp_path):
+    exp, man = _fixture_files(tmp_path)
+    assert _observe(tmp_path, exp, man, [0])["ok"]
+    exp.write_text(exp.read_text().replace("[0]", "[0, 1]", 1))      # tamper after freezing
+    obs = _observe(tmp_path, exp, man, [0])
+    assert not obs["readable"] and "sha256" in obs["error"]
+
+
+def test_golden_opens_outputs_at_the_recorded_run_version(tmp_path):
+    exp, man = _fixture_files(tmp_path)
+    seen: list = []
+    _observe(tmp_path, exp, man, [0], versions={"main": 3}, seen=seen)
+    assert seen == [3]
+
+
+def test_recorded_version_reads_this_runs_data_after_path_is_overwritten(tmp_path):
+    lance = pytest.importorskip("lance")
+    pa = pytest.importorskip("pyarrow")
+    from runner.golden_extract import _default_lance_reader
+
+    uri = str(tmp_path / "out.lance")
+    v1 = lance.write_dataset(pa.table({"source_doc_id": [0, 2]}), uri).version
+    lance.write_dataset(pa.table({"source_doc_id": [7]}), uri, mode="overwrite")   # a later run
+    assert _default_lance_reader(Path(uri), v1).column_values("source_doc_id") == [0, 2]
+
+
+def test_dj_run_output_is_written_per_run_without_internal_fields(tmp_path):
+    pytest.importorskip("lance")
+    from runner.dj_native import _write_run_output_lance
+
+    export = tmp_path / "export.jsonl"
+    export.write_text("\n".join(json.dumps({"text": t, "source_doc_id": i, "__dj__stats__": {"x": 1}})
+                                 for i, t in enumerate(["a", "b"])) + "\n")
+    out = _write_run_output_lance(export, tmp_path / "run_output_main.lance")
+    assert out["rows"] == 2 and out["written_by"] == "datajuicer_native" and out["version"] >= 1
+    from runner.golden_extract import _default_lance_reader
+    view = _default_lance_reader(Path(out["path"]), out["version"])
+    assert view.column_values("source_doc_id") == [0, 1]
+    assert "__dj__stats__" not in view.schema().names

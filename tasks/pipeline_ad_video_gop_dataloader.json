@@ -1,0 +1,36 @@
+{
+  "task_id": "pipeline_ad_video_gop_dataloader@v1",
+  "description": "AD 视频训练 dataloader（设计 docs/ops/EXTENDED_PIPELINES.md，F–I）：消费 pipeline_ad_video_rosbag_ingest 冻结的 frames/streams Lance version，按 sample_token + 两个历史 token 生成有序多相机请求；Daft 原生 join、GOP 去重与按 (batch_id, stream_id) 连续 range 合并；H 在 Daft 类 UDF 上执行（native 或 Ray）：B1 每个目标一行逐目标 PyAV，B2 每个 (batch_id, stream_id) 一行、组内唯一 GOP 解一次；I 按请求顺序组装 CPU uint8 RGB24 张量 [history, camera, H, W, 3] 并停表。停表后逐目标与独立顺序完整解码 oracle 核验（runner/ad_video_oracle.py）。路径 E 只在 media fork（正式基线 b76ee5ba，扩展与引擎同提交配套构建）的 media-reference 输入 + 构建戳/ABI preflight 都齐备时启用；E 为 Daft UDF，与 B1/B2 交付同一张量、同一计时窗口。",
+  "input": {
+    "kind": "lance_pair",
+    "producer": "pipeline_ad_video_rosbag_ingest",
+    "required_freeze": ["frames_version", "frames_rollup_sha256", "streams_version", "streams_rollup_sha256", "stream_rollup_sha256"],
+    "notes": "入湖 run_result.frozen_output 是唯一输入版本依据；取帧阶段在计时外从磁盘重算两个表内容和每个外部 stream.bin 的文件 sha（不是表里存的 sha），任一不符拒绝运行。streams 表只存相对 stream_key，根目录由 --stream-root 给出（默认 streams 表所在目录），冻结指纹不含机器路径，整个入湖目录可拷到另一台机器复用；每次运行在计时外按 stream_root/stream_key 建本机 blob 绑定表供 H 读取。请求清单冻结为输出目录的 ad_video_requests.jsonl，跨 runner / 跨机复跑用 --request-file 复用。"
+  },
+  "pipeline": [
+    {"stage": "F", "dj_ops": "ad_video_request_builder", "category": "mapper", "impl": "daft_native", "notes": "计时外生成并冻结"},
+    {"stage": "F", "dj_ops": "ad_video_frame_lookup_join", "category": "join", "impl": "daft_native"},
+    {"stage": "G", "dj_ops": "ad_video_gop_deduplicate", "category": "aggregate", "impl": "daft_native"},
+    {"stage": "G", "dj_ops": "ad_video_adjacent_gop_coalesce", "category": "window", "impl": "daft_native"},
+    {"stage": "H", "dj_ops": "ad_video_pyav_b1_decode", "category": "udf", "impl": "udf", "notes": "daft.cls + daft.method.batch，每个目标一行"},
+    {"stage": "H", "dj_ops": "ad_video_pyav_b2_decode", "category": "udf", "impl": "udf", "notes": "daft.cls + daft.method.batch，每个 (batch_id, stream_id) 一行"},
+    {"stage": "I", "dj_ops": "ad_video_tensor_assemble", "category": "mapper", "impl": "driver_python", "notes": "Daft 查询物化后在 driver 进程用 Python/NumPy 取出 UDF 结果并拷进张量，停表点；不是 Daft 原生也不是 UDF，耗时单列为 path_metrics.i_assemble_s_total"},
+    {"stage": "I", "dj_ops": "write_lance", "category": "sink", "impl": "lance", "notes": "停表后"}
+  ],
+  "params": {"shape": "r1", "history_tokens": 2, "paths": ["b1", "b2"], "batch_limit": 1, "batch_stride": 1,
+             "rounds": 1, "warmup": 0},
+  "exec_config": {
+    "runner": "native", "ray_num_cpus": null, "partitions": 1, "udf_concurrency": 1, "udf_use_process": false,
+    "udf_batch_size": 64, "decode_threads": 1, "batches_per_query": 1,
+    "notes": "默认是单进程串行基线：native、单 UDF 实例留在 driver 进程、libavcodec 单线程、每个 dataloader batch 一次 Daft 查询。Daft 0.7.2 只要给 daft.cls 传 max_concurrency 就会起子进程池，所以 udf_concurrency=1 时不传；实际执行进程以 UDF 回报的 pid 为准（path_metrics.udf_in_driver_process）。实际配置整份写进 run_result.exec_config。"
+  },
+  "timing": {
+    "boundary": "start=内存中的冻结请求清单交给 daft.from_pylist；含 F join、G 规划、H 读取解码、I CPU 张量组装；stop=本查询窗口全部张量物化。不含请求生成、输入冻结复核、本机 blob 绑定、oracle、sha、落盘、golden。",
+    "udf_lifecycle": "per_query_window_cold：每个 Daft 查询窗口重新构造解码 UDF（Ray 重起 actor，实测 s10 udf_concurrency=4 时 B1/B2 各 200+ 个不同 worker pid），窗口耗时含 UDF/actor 冷启动；摊薄轴只有 batches_per_query。本档名为 cold_e2e（请求级端到端延迟基线）；常驻 worker 稳态吞吐是独立档 resident_worker_throughput，两档不得混算，也不得互相报加速比。",
+    "phases": "窗口内分两段记录：daft_fgh_s（Daft 查询物化成 Arrow，含 F/G 原生算子与 H UDF）与 i_assemble_s（driver Python/NumPy 组装张量）。",
+    "tensor": {"device": "cpu", "dtype": "uint8", "color": "RGB24", "layout": "[history, camera, height, width, 3]，C 连续"},
+    "not_measured": "NPU 消费"
+  },
+  "engine_overrides": {"timing_tier": "p0", "use_ray": false},
+  "expected": {"notes": "golden 重新从 stream.bin 顺序完整解码，逐请求核对 batch_id/slot/重复目标/目标元数据/状态码/RGB sha；唯一 GOP 与读取区间由纯 Python 独立重算，跨 batch 不合并、跳过 GOP 不合并；任何路径全部失败都不通过，标准形状要求全部成功。本地主机与单次运行只作正确性，不报告吞吐。"}
+}

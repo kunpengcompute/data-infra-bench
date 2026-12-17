@@ -1,0 +1,120 @@
+{
+  "_doc": "公开基线固定为 V0。比较优化构建时通过 --opt-build 指定版本身份。",
+  "builds": {
+    "V0": {
+      "role": "原生 Lance",
+      "repo": "https://github.com/lance-format/lance.git",
+      "commit": "0d42b38f4c8a8425fe479cec06676ad93d781b7b",
+      "expected_version_prefix": "14.0.0",
+      "features": [
+        "IVF_RQ"
+      ]
+    }
+  },
+  "machines": {
+    "kunpeng950": {"arch": "aarch64", "builds": ["V0"]},
+    "epyc9654": {"arch": "x86_64", "builds": ["V0"]}
+  },
+  "tiers": {
+    "R1": {
+      "purpose": "验收档：需求原文 12 核 / 6 GB，唯一验收判定依据",
+      "physical_cores": 12,
+      "memory_gib": 6,
+      "numa": "single"
+    },
+    "R2": {
+      "purpose": "典配档：configs/ray_profile.json cross_arch，跨机器对比口径；v1 起不再测量（检索固定 R1）",
+      "physical_cores": 168,
+      "memory_gib": 1344,
+      "numa": "spread"
+    },
+    "R3": {
+      "purpose": "对照档（可选）：12 核按 1:8 配 96 GiB；v1 起不再测量（检索固定 R1）",
+      "physical_cores": 12,
+      "memory_gib": 96,
+      "numa": "single"
+    },
+    "B": {"purpose": "建索引档：16 核 / 32 GiB，只用于构建索引", "physical_cores": 16, "memory_gib": 32, "numa": "single"}, "S": {
+      "purpose": "本地主机冒烟：只验证框架，不出结论",
+      "physical_cores": 4,
+      "memory_gib": 4,
+      "numa": "single"
+    }
+  },
+  "matrix": {
+    "metric": "l2",
+    "num_bits": [
+      1,
+      2,
+      3,
+      4,
+      5
+    ],
+    "pca_dimensions": [
+      768,
+      512,
+      384,
+      256
+    ],
+    "k": [
+      24,
+      1000,
+      10000
+    ],
+    "nprobes_grid": [
+      1,
+      2,
+      4,
+      8,
+      16,
+      32,
+      64,
+      128,
+      256
+    ],
+    "probe_modes": [
+      "fixed",
+      "dynamic"
+    ],
+    "_probe_modes": "fixed 传 nprobes（最少=最多，不自适应、不扩探）；dynamic 传 minimum_nprobes 与 search_effort、不设 maximum_nprobes（Lance 自适应选初始分区数，过滤后不足 k 条时逐条扩探）",
+    "search_effort_grid": [
+      0.0,
+      0.25,
+      0.5,
+      0.75,
+      1.0
+    ],
+    "_search_effort_grid": "0.5 即 Lance 默认（不传 search_effort 时的取值）；1.0 为初始即探测全部分区",
+    "dynamic_minimum_nprobes": 1,
+    "recall_target": 0.9,
+    "refine_factor": null,
+    "selectivities": [
+      0.1,
+      0.01,
+      0.001
+    ],
+    "scenarios": [
+      "vector",
+      "vector_scalar",
+      "gis_vector",
+      "gis_vector_scalar"
+    ]
+  },
+  "geo": {
+    "seed": 20261110,
+    "centers": 64,
+    "zipf_s": 1.1,
+    "lon_range": [
+      -170.0,
+      170.0
+    ],
+    "lat_range": [
+      -55.0,
+      70.0
+    ],
+    "sigma_range_deg": [
+      0.5,
+      3.0
+    ]
+  }
+}

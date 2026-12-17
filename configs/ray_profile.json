@@ -1,0 +1,44 @@
+{
+  "version": 1,
+  "system_env": {
+    "RAY_worker_register_timeout_seconds": "600",
+    "RAY_max_grpc_message_size": "1073741824",
+    "CUDA_VISIBLE_DEVICES": "",
+    "HWLOC_COMPONENTS": "-x86,-linux"
+  },
+  "_system_env_note": "HWLOC_COMPONENTS：conda-forge FFmpeg 依赖 OpenVINO/TBB，每个 ffmpeg/ffprobe 进程启动时 libtbb 加载 libtcm，libtcm 调 hwloc 探测拓扑；x86 上逐个 CPU 绑定探测，168 路并发时每次调用约 1.85 CPU 秒（几乎全是内核态）。只关 x86 组件仍为 1.85 s，关 x86 与 linux 组件降到 0.03 s，输出不变。FFmpeg 不使用 TBB/hwloc 的结果；aarch64 构建启动时不做此探测。两机同设",
+  "object_store": {
+    "target_share": 0.6,
+    "shm_share": 0.8
+  },
+  "profiles": {
+    "smoke": {
+      "purpose": "冒烟与默认：核数取 task 声明值，内存走 Ray 默认"
+    },
+    "cross_arch": {
+      "purpose": "跨架构正式对比：两台主机资源完全相同，按两机中内存与 /dev/shm 受限的一台给定：按 1:8、留 10% 内存取 4 个 NUMA 节点能整除的 168 核（每节点 42 个独立物理核）、1344 GiB；object store 取受限主机 /dev/shm 的 0.8 倍以内，为 600 GiB；只占整机部分资源，不考核整机负载",
+      "ray_cpus": 168,
+      "total_gb": 1344,
+      "object_store_gb": 600,
+      "pin_physical_cores": true,
+      "min_reserved_gb": 64,
+      "load_target_pct": null,
+      "parallelism": {
+        "ad_partitions": 168,
+        "udf_actors_total": 168
+      }
+    },
+    "machine_max": {
+      "purpose": "单机容量、稳定性、OOM 考核：按各机内存与 1:8 计算核数，不绑核；各机资源不同，只用于两台实际机器的容量表现对比，不得标成等资源架构对比",
+      "gb_per_core": 8,
+      "reserve_share": 0.1,
+      "load_target_pct": null,
+      "_load_target": "整机 CPU 利用率只报告，不作通过条件；以正确性、稳定吞吐和内存安全为准"
+    },
+    "oob": {
+      "purpose": "开箱档：不绑核、不设线程与内存限制，各库保留默认值，记录实际表现；只用于两台实际机器的开箱表现对比，不是等资源架构对比",
+      "library_defaults": true,
+      "load_target_pct": null
+    }
+  }
+}

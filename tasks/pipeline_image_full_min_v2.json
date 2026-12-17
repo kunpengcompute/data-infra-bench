@@ -1,0 +1,99 @@
+{
+  "task_id": "pipeline_image_full_min@v2",
+  "description": "IMG full/min v2: v1 chain unchanged (CPU steps real; aesthetics, image-text similarity and CLIP are mock.v1, CLIP emits fixed_size_list<float>[512]); input is the canonical image Lance built from WebVision 2.0 train tars by scripts/data/primary7_datasets.py build image (contract configs/pipelines/primary7_datasets.json). Lance input instead of a manifest so the driver does not hold the file list.",
+  "input": {
+    "kind": "lance",
+    "modality": "image",
+    "field": "file_path",
+    "id_field": "sample_id",
+    "path": "fixtures/primary7/webvision2_image.lance",
+    "jsonl_mirror": "fixtures/primary7/webvision2_image.mirror.jsonl",
+    "mirror_meta": "fixtures/primary7/webvision2_image.mirror.meta.json"
+  },
+  "pipeline": [
+    {
+      "dj_ops": "download_file_mapper",
+      "category": "mapper"
+    },
+    {
+      "dj_ops": "image_shape_filter",
+      "category": "filter",
+      "params": {
+        "min_width": 1,
+        "max_width": 10000,
+        "min_height": 1,
+        "max_height": 10000
+      }
+    },
+    {
+      "dj_ops": "image_aspect_ratio_filter",
+      "category": "filter",
+      "params": {
+        "min_ratio": 0.1,
+        "max_ratio": 10.0
+      }
+    },
+    {
+      "dj_ops": "image_size_filter",
+      "category": "filter",
+      "params": {
+        "min_size": "1B",
+        "max_size": "20MB"
+      }
+    },
+    {
+      "dj_ops": "image_blur_mapper",
+      "category": "mapper",
+      "params": {
+        "threshold": 0.0
+      }
+    },
+    {
+      "dj_ops": "image_deduplicator",
+      "category": "deduplicator"
+    },
+    {
+      "dj_ops": "image_aesthetics_filter",
+      "category": "filter",
+      "params": {
+        "min_score": 0.0
+      }
+    },
+    {
+      "dj_ops": "image_text_similarity_filter",
+      "category": "filter",
+      "params": {
+        "min_score": 0.0
+      }
+    },
+    {
+      "dj_ops": "image_clip_vectorize_mapper",
+      "category": "mapper",
+      "params": {
+        "dim": 512,
+        "emit_vector": true
+      }
+    },
+    {
+      "dj_ops": "write_lance",
+      "category": "sink",
+      "params": {
+        "output_uri": "fixtures/primary7_out/webvision2_image_curated.lance",
+        "mode": "overwrite",
+        "vector_dim": 512,
+        "field": "clip_embedding"
+      }
+    }
+  ],
+  "engine_overrides": {
+    "materialize_policy": "end",
+    "use_ray": true,
+    "ray_num_cpus": 4,
+    "dj_np": 4,
+    "timing_tier": "p0"
+  },
+  "expected": {
+    "output_rows_lte_input_rows": true,
+    "notes": "aesthetics/similarity/CLIP are mock.v1 placeholders (not real inference); CLIP output is fixed_size_list<float>[512]; output columns clip_embedding + sample_id."
+  }
+}

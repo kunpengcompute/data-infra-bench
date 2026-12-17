@@ -1,0 +1,99 @@
+{
+  "version": "2026-06-30",
+  "description": "Public execution entries. Use the primary launcher for dedicated cases.",
+  "defaults": {
+    "profile_name": "smoke",
+    "smoke_rounds": 1,
+    "fair_e2e_rounds": 5,
+    "scale_rounds": 5,
+    "cluster_profile": {
+      "materialize_policy": "end",
+      "timing_tier": "p0"
+    },
+    "runtime_locks": {
+      "ray_lifecycle": "warm",
+      "cache_mode": "warm",
+      "numa_policy": "cpunode0_membind0"
+    }
+  },
+  "groups": {
+    "primary7": {
+      "tasks": [
+        "pipeline_text_fineweb_minhash_lsh_v1",
+        "video_scene_split_etl_v1",
+        "pipeline_image_full_min_v2",
+        "audio_asr_prep_canonical_v1",
+        "pipeline_pdf_full_min_v1",
+        "pipeline_ad_video",
+        "pipeline_lance_vector_search_v1"
+      ]
+    }
+  },
+  "pipelines": {
+    "pipeline_text_fineweb_minhash_lsh_v1": {
+      "task": "pipeline_text_fineweb_minhash_lsh_v1",
+      "modality": "text",
+      "engines": [
+        "daft_ray",
+        "datajuicer_native"
+      ],
+      "task_id": "pipeline_text_fineweb_minhash_lsh@v1",
+      "status": "implementation_divergent",
+      "matrix_note": "MinHash hash families differ; compare output IDs for each implementation."
+    },
+    "video_scene_split_etl_v1": {
+      "task": "video_scene_split_etl_v1",
+      "modality": "video",
+      "engines": [
+        "daft_ray"
+      ],
+      "task_id": "video_scene_split_etl@v1",
+      "status": "daft_only"
+    },
+    "pipeline_image_full_min_v2": {
+      "task": "pipeline_image_full_min_v2",
+      "modality": "image",
+      "engines": [
+        "daft_ray"
+      ],
+      "task_id": "pipeline_image_full_min@v2",
+      "status": "daft_only"
+    },
+    "audio_asr_prep_canonical_v1": {
+      "task": "audio_asr_prep_canonical_v1",
+      "modality": "audio",
+      "engines": [
+        "daft_ray"
+      ],
+      "task_id": "audio_asr_prep_canonical@v1",
+      "status": "daft_only"
+    },
+    "pipeline_pdf_full_min_v1": {
+      "task": "pipeline_pdf_full_min_v1",
+      "modality": "pdf",
+      "engines": [
+        "daft_ray"
+      ],
+      "task_id": "pipeline_pdf_full_min@v1",
+      "status": "daft_only"
+    },
+    "pipeline_ad_video": {
+      "task": "pipeline_ad_video",
+      "modality": "ads",
+      "engines": [
+        "daft_ray"
+      ],
+      "task_id": "pipeline_ad_video@v1",
+      "status": "daft_only"
+    },
+    "pipeline_lance_vector_search_v1": {
+      "task": "pipeline_lance_vector_search_v1",
+      "modality": "vector",
+      "engines": [
+        "lance"
+      ],
+      "task_id": "pipeline_lance_vector_search@v1",
+      "status": "lance_only"
+    }
+  }
+}

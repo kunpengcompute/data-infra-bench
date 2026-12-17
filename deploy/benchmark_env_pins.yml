@@ -1,0 +1,95 @@
+# Current benchmark environment pins
+# ==================================
+# Authority: docs/ops/INSTALL_DEPLOY.md
+# Date: 2026-12-02
+#
+# Current route uses two conda envs:
+# - xarch: Daft/Ray/Lance target path. The name means cross-arch, not x86.
+# - xdj: DataJuicer native baseline, isolated because DJ 1.5.2 media ops need av11.
+#
+# Deprecated route: py3.9 + av9 + daft0.6.8 + xbench39.
+# Do not use it for new machines or current benchmark runs.
+
+channels:
+  - conda-forge
+
+envs:
+  xarch:
+    python: "3.11.18"
+    packages:
+      daft: "0.7.2"
+      ray: "2.48.0"
+      pylance: "8.0.1"
+      lance-namespace: "0.8.6"
+      pyarrow: "22.0.0"
+      numpy: "1.26.4"
+      py-data-juicer: "1.5.2"
+      av: "17.1.0"
+      rosbags: "0.11.9"
+      opencv-python: "4.13.0.92"
+      librosa: "0.11.0"
+      samplerate: "0.1.0"
+      soxr: "1.1.0"
+      pdfplumber: "0.11.10"
+      pdf2image: "1.17.0"
+      pytesseract: "0.3.13"
+      sentence-transformers: "4.1.0"
+      transformers: "4.49.0"
+      torch: "2.12.0+cpu"
+      # Optional video/audio decoder. Must be the CPU build (+cpu, from the pytorch CPU index): the PyPI
+      # build links CUDA torch and fails to load next to torch+cpu.
+      # DJ audio patch relaxes its upstream 0.7-only check so this version can be used.
+      torchcodec: "0.14.0+cpu"
+    tools:
+      ffmpeg: "8.1.1"
+      tesseract: "5.5.2"
+      poppler: "required"
+      libsndfile: "required"
+    pyav_contract:
+      av_open: true
+      VideoCodecContext_close: false
+
+  # Built from a 3.11.18 xarch-equivalent env; DJ native video/audio/text outputs match the previous
+  # Python 3.10 xdj (rows, fields and derived file bytes).
+  xdj:
+    build: "SRC=xarch DST=xdj FORCE_RECREATE=1 bash scripts/env/setup_dj_av11_env.sh   # SRC = the 3.11 xarch env name on that machine"
+    python: "3.11.18"
+    packages:
+      daft: "0.7.2"
+      ray: "2.48.0"
+      pylance: "8.0.1"
+      lance-namespace: "0.8.6"
+      pyarrow: "22.0.0"
+      numpy: "1.26.4"
+      py-data-juicer: "1.5.2"
+      selectolax: "0.4.10"
+      av: "11.0.0"
+      opencv-python: "4.13.0.92"
+      librosa: "0.11.0"
+      samplerate: "0.1.0"
+      soxr: "1.1.0"
+      sentence-transformers: "4.1.0"
+      transformers: "4.49.0"
+      torch: "2.12.0+cpu"
+      # CPU build, from the same index as torch: the PyPI 0.14.0 wheel links CUDA torch (libnvrtc,
+      # libtorch_cuda) and fails to load next to torch+cpu. patch_dj_audio_torchcodec.py relaxes DJ's
+      # `torchcodec==0.7` pin so audio_nmf_snr_filter uses this version.
+      torchcodec: "0.14.0+cpu"
+    tools:
+      ffmpeg: "6.1.2"
+    pyav_contract:
+      av_open: true
+      VideoCodecContext_close: true
+
+runtime_locks:
+  threads: 4
+  TOKENIZERS_PARALLELISM: "false"
+  cpu_governor: "performance"
+  perf_preflight: "source scripts/ops/perf_lock_preflight.sh --threads 4"
+
+benchmark_contract:
+  input_parity_gate:
+    - files
+    - bytes
+    - sha256_rollup
+    - partition_spec

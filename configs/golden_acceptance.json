@@ -1,0 +1,401 @@
+{
+  "_ruling": "golden 验收第一版：通用 gate，业务标准在此 config（非硬编码在 checker）。CLI 合并 defaults + 每条 pipeline contract。",
+  "defaults": {
+    "allow_empty": false,
+    "required_fingerprints": [
+      "input_fingerprint"
+    ]
+  },
+  "pipelines": {
+    "audio_asr_prep_canonical_v1": {
+      "parent_link_checks": [
+        "audio_segments.parent_id->media_objects"
+      ],
+      "_note": "两层产物：objects=canonical librispeech_audio.lance，segments=run_two_layer_audio 输出；parent_id 回读由 collect_d4_facts.sh 的 emit_run_manifest --parent-link 提供"
+    },
+    "pipeline_pdf_full_min_v1": {
+      "documents_output": "media_objects",
+      "pages_output": "pdf_pages",
+      "blocks_output": "pdf_blocks",
+      "tables_output": "pdf_tables",
+      "chunks_output": "pdf_chunks",
+      "failures_output": "pdf_failures",
+      "vector_columns": {
+        "embedding": 384
+      },
+      "parent_key": "object_id",
+      "parent_link_checks": [
+        "pdf_pages.parent_id->media_objects.object_id",
+        "pdf_blocks.parent_id->pdf_pages.page_id",
+        "pdf_tables.parent_id->pdf_pages.page_id",
+        "pdf_chunks.parent_id->media_objects.object_id"
+      ],
+      "text_source_enum": [
+        "text_layer",
+        "ocr",
+        "none"
+      ],
+      "ocr_status_enum": [
+        "not_needed",
+        "success",
+        "empty",
+        "unavailable",
+        "render_failed"
+      ],
+      "text_source_rules": {
+        "ocr_pages_require_nonempty_char_count": true,
+        "none_pages_emit_no_chunk": true,
+        "none_pages_emit_exactly_one_failure": true
+      },
+      "conservation": {
+        "every_opened_page_one_row": true,
+        "document_open_failure_zero_pages": true,
+        "chunk_block_provenance": true
+      },
+      "required_document_columns": [
+        "object_id",
+        "file_path",
+        "modality",
+        "document_status"
+      ],
+      "document_status_enum": [
+        "complete",
+        "partial",
+        "failed"
+      ],
+      "required_page_columns": [
+        "page_id",
+        "parent_id",
+        "page_index",
+        "width",
+        "height",
+        "text_source",
+        "ocr_status",
+        "char_count"
+      ],
+      "required_block_columns": [
+        "block_id",
+        "parent_id",
+        "block_index",
+        "bbox",
+        "text",
+        "text_source"
+      ],
+      "required_table_columns": [
+        "table_id",
+        "parent_id",
+        "table_index",
+        "bbox",
+        "n_rows",
+        "n_cols",
+        "cells_json"
+      ],
+      "required_chunk_columns": [
+        "chunk_id",
+        "parent_id",
+        "chunk_index",
+        "text",
+        "source_block_ids",
+        "embedding"
+      ],
+      "required_failure_columns": [
+        "failure_id",
+        "scope",
+        "entity_id",
+        "page_id",
+        "parent_id",
+        "stage",
+        "failure_code",
+        "detail"
+      ],
+      "failure_scope_enum": [
+        "document",
+        "page",
+        "chunk"
+      ],
+      "allowed_failure_codes": [
+        "file_missing",
+        "pdf_open_failed",
+        "no_text_extractable",
+        "embedding_failed",
+        "table_extract_failed"
+      ],
+      "bbox_unit": "pdf_points",
+      "_note": "深度版真实产物合同（T0+T1+T2，设计定稿 configs/golden_acceptance.json）：page/block/table 父子结构 + text_source/ocr_status 来源优先级 + 失败路由。T2 pdf_tables：cells_json 保原始 null，无表页零行不失败，异常写 page 级 table_extract_failed。取代第一版单 embedding 表。"
+    },
+    "video_scene_split_etl_v1": {
+      "parent_link_checks": [
+        "video_segments.parent_id->media_objects"
+      ],
+      "derived_frame": {
+        "segments_output": "segments",
+        "frames_output": "frames",
+        "failures_output": "frame_failures",
+        "frame_parent_link": "video_frames.parent_id->video_segments.segment_id",
+        "payload_column": "jpeg_bytes",
+        "payload_binary": true,
+        "require_success_frame": true,
+        "one_frame_per_valid_segment": true,
+        "conservation_by_segment_id": true,
+        "required_frame_columns": [
+          "frame_id",
+          "parent_id",
+          "source_pts",
+          "jpeg_bytes",
+          "sampling_fingerprint"
+        ],
+        "required_failure_columns": [
+          "segment_id",
+          "failure_code",
+          "sampling_fingerprint"
+        ],
+        "allowed_failure_codes": [
+          "file_missing",
+          "no_video_stream",
+          "missing_pts",
+          "seek_failed",
+          "empty_decode",
+          "jpeg_encode_failed",
+          "decode_error"
+        ]
+      },
+      "_ruling": "scene split 的 primary golden 产物是 video_segments（场景/时间片段，非 frames）；segment 字段至少 parent_id/segment_index/start_ms/end_ms/duration_ms/segment_path/spec_fingerprint；固定时间切片 count exact。representative frames 现为真实产物——derived_frame 验三表(segments/frames/frame_failures)按 segment_id 集合守恒、一段一帧、payload 非空、字段型、失败码合法、frames.parent_id→segments.segment_id 不断链。segments 主表行数不变由 runner 回归测试保证（golden 只见最终三表，无法判抽帧前 segments 是否被改）。"
+    },
+    "pipeline_text_fineweb_minhash_lsh_v1": {
+      "lance_outputs": [
+        "fixtures/primary7_out/text_fineweb_edu_minhash_lsh_out.lance"
+      ]
+    },
+    "pipeline_image_full_min_v2": {
+      "required_columns": [
+        "clip_embedding",
+        "sample_id"
+      ],
+      "vector_columns": {
+        "clip_embedding": 512
+      },
+      "lance_outputs": [
+        "fixtures/primary7_out/webvision2_image_curated.lance"
+      ]
+    },
+    "pipeline_ad_video_rosbag_ingest": {
+      "video_ingest_output": "ad_video_frames",
+      "required_fingerprints": [
+        "input_fingerprint",
+        "bag_rollup_sha256"
+      ],
+      "require_frozen_bags": true,
+      "require_zero_failures": true,
+      "required_stages": [
+        "a_read",
+        "b_extract",
+        "c_index",
+        "d_quality",
+        "e_write"
+      ],
+      "required_gates": [
+        "conservation",
+        "stream_bytes_match_encoder",
+        "codec_config",
+        "offsets_contiguous",
+        "gop_structure",
+        "derived_timestamps",
+        "stream_status_consistent",
+        "keyframe_count",
+        "required_columns",
+        "failure_codes_known"
+      ],
+      "failure_code_enum": [
+        "unmatched_sample_data",
+        "duplicate_frame",
+        "bad_nal",
+        "open_gop",
+        "missing_param_sets",
+        "bad_gop_structure",
+        "param_set_change",
+        "stream_rejected"
+      ],
+      "video_required_columns": {
+        "ad_video_frames": [
+          "clip_id",
+          "camera_id",
+          "stream_id",
+          "frame_seq_id",
+          "gop_id",
+          "gop_start_offset",
+          "gop_end_offset",
+          "stream_offset",
+          "stream_size",
+          "frame_offset_from_keyframe",
+          "is_keyframe",
+          "timestamp_ns",
+          "log_time_ns",
+          "clock_domain",
+          "derived_pts",
+          "derived_dts",
+          "time_base",
+          "pts_rule",
+          "sample_data_token",
+          "sample_token",
+          "codec",
+          "codec_config_sha",
+          "width",
+          "height"
+        ],
+        "ad_video_streams": [
+          "stream_id",
+          "clip_id",
+          "camera_id",
+          "stream_key",
+          "stream_sha256",
+          "stream_bytes",
+          "n_frames",
+          "n_gops",
+          "codec",
+          "codec_config_sha",
+          "width",
+          "height",
+          "status"
+        ],
+        "ad_video_failures": [
+          "clip_id",
+          "camera_id",
+          "stream_id",
+          "frame_seq_id",
+          "timestamp_ns",
+          "fail_code",
+          "failure_scope"
+        ]
+      },
+      "primary_output_hint": "ad_video_frames",
+      "lance_outputs": [
+        "ad_video_frames",
+        "ad_video_streams",
+        "ad_video_failures"
+      ]
+    },
+    "pipeline_ad_video_gop_dataloader": {
+      "video_dataloader_output": "ad_video_target_results",
+      "video_dataloader_required_gates": [
+        "input_freeze",
+        "request_integrity",
+        "all_paths_reported",
+        "targets_match_oracle",
+        "failure_codes_known",
+        "targets_decoded",
+        "oracle_table_consistent",
+        "range_plan",
+        "rounds_consistent",
+        "timing_boundary_declared",
+        "execution_placement"
+      ],
+      "video_dataloader_tensor_spec": {
+        "device": "cpu",
+        "dtype": "uint8",
+        "color": "RGB24",
+        "c_contiguous": true
+      },
+      "required_fingerprints": [
+        "input_fingerprint",
+        "frames_rollup_sha256",
+        "streams_rollup_sha256",
+        "stream_rollup_sha256"
+      ],
+      "video_dataloader_required_columns": {
+        "ad_video_requests": [
+          "batch_id",
+          "slot",
+          "shape",
+          "requested_sample_token",
+          "history_index",
+          "camera_id",
+          "target_stream_id",
+          "target_frame_seq_id"
+        ],
+        "ad_video_target_results": [
+          "path",
+          "batch_id",
+          "slot",
+          "shape",
+          "requested_sample_token",
+          "history_index",
+          "camera_id",
+          "stream_id",
+          "frame_seq_id",
+          "gop_id",
+          "width",
+          "height",
+          "status",
+          "failure_code",
+          "rgb_sha256",
+          "psnr_db"
+        ],
+        "ad_video_oracle": [
+          "path",
+          "batch_id",
+          "slot",
+          "status",
+          "failure_code",
+          "rgb_sha256"
+        ],
+        "ad_video_read_ranges": [
+          "batch_id",
+          "stream_id",
+          "run_id",
+          "read_start",
+          "read_end",
+          "n_gops"
+        ]
+      },
+      "primary_output_hint": "ad_video_target_results",
+      "lance_outputs": [
+        "ad_video_requests",
+        "ad_video_target_results",
+        "ad_video_oracle",
+        "ad_video_read_ranges"
+      ]
+    },
+    "pipeline_ad_video": {
+      "video_chain_output": true,
+      "video_chain_required_shapes": [
+        "r1",
+        "r2g"
+      ],
+      "video_chain_required_paths": [
+        "b2",
+        "e"
+      ],
+      "video_chain_required_gates": [
+        "ray_runner",
+        "ingest_formal",
+        "dataloaders_formal",
+        "required_shapes_present",
+        "shape_labels_match",
+        "required_paths_present",
+        "frozen_input_complete",
+        "dataloader_reads_this_ingest",
+        "no_batch_limit",
+        "generated_request_scope",
+        "bag_rollup_current",
+        "coverage_record_matches",
+        "routes_same_requests",
+        "routes_same_exec",
+        "b_routes_open_source_lance",
+        "e_route_current_engine",
+        "routes_identical"
+      ],
+      "required_fingerprints": [
+        "input_fingerprint",
+        "bag_rollup_sha256",
+        "frames_rollup_sha256",
+        "streams_rollup_sha256",
+        "stream_rollup_sha256"
+      ],
+      "primary_output_hint": "ad_video_frames",
+      "lance_outputs": [
+        "ad_video_frames"
+      ],
+      "_note": "AD 视频处理作为一条 pipeline 验收：入湖与取帧各自 golden 重跑，取帧必须读这次入湖的冻结产物。正式运行统一用 Ray：入湖和取帧都须在 Ray 上执行（ray_runner），本地执行器只作开发调试。B2（PyAV，开源 Lance）与 E（Lance 动态库引擎）逐目标比对像素，两段耗时不相加。本任务是实验入口（tasks/pipeline_ad_video.json status）：B2 只作诊断，新主线 B1 / 引擎对照、构建段计时与 Ray 张量返回尚未实现，通过本合同不代表新主线完成。"
+    }
+  }
+}

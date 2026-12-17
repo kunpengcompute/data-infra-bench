@@ -1,0 +1,114 @@
+{
+ "_note": "AD 视频取帧 pipeline 的输入范围与编码参数（runner/ad_video_common.load_video_tier 只认这里）。s0 自带 scene 清单；s10/s100/all 复用 configs/ad_hardcase_scene_tiers.json 的同名分档。bag_rollup_sha256 = build_nusc_h265_rosbag.py 生成并冻结的 bag 清单 rollup，非空时入湖每次强制一致；bag 只生成一次、拷到各 benchmark 主机后按 sha 校验（编码器跨架构不保证同字节）。",
+ "scene_source": "ad_hardcase_scene_tiers.json",
+ "cameras": [
+  "CAM_FRONT",
+  "CAM_FRONT_RIGHT",
+  "CAM_FRONT_LEFT",
+  "CAM_BACK",
+  "CAM_BACK_LEFT",
+  "CAM_BACK_RIGHT"
+ ],
+ "encoder": {
+  "codec": "libx265",
+  "preset": "medium",
+  "framerate": 12,
+  "pix_fmt": "yuv420p",
+  "x265_params": "keyint=5:min-keyint=5:scenecut=0:open-gop=0:bframes=0:repeat-headers=1:info=0:pools=none:frame-threads=1",
+  "gop_size": 5,
+  "bitstream": "annex-b"
+ },
+ "video_profiles": {
+  "_note": "视频处理设置档。rgb24 = 既有主线，用顶层 encoder 与各分档 bag_rollup_sha256；gray12le = 灰度设置：nuScenes 原图取亮度转 12-bit 单色（libswscale yuvj420p→gray12le），libx265 编 Main 12 4:0:0 H.265，GOP 规则与 rgb24 相同；解码后输出 GRAY12LE。gray12le 的冻结 rollup 在各分档 profiles.gray12le 下单独记，两档 bag 不混用。x265 由 PyAV 自带的 libx265 调用（系统 ffmpeg 的 libx265 只有 8-bit），单线程池保证同机可复现。",
+  "rgb24": {
+   "encoder": "encoder",
+   "output_pixel_format": "rgb24"
+  },
+  "gray12le": {
+   "encoder": {
+    "codec": "libx265",
+    "backend": "pyav",
+    "preset": "medium",
+    "framerate": 12,
+    "source_conversion": "JPEG 解码（yuvj420p）→ libswscale → gray12le（只取亮度，8-bit 值扩展到 12-bit）",
+    "pix_fmt": "gray12le",
+    "x265_params": "keyint=5:min-keyint=5:scenecut=0:open-gop=0:bframes=0:repeat-headers=1:info=0:pools=none:frame-threads=1",
+    "gop_size": 5,
+    "bitstream": "annex-b"
+   },
+   "output_pixel_format": "gray12le"
+  }
+ },
+ "bag": {
+  "format": "rosbag1",
+  "msgtype": "foxglove_msgs/msg/CompressedVideo",
+  "topic_template": "/{channel}/h265",
+  "clock_domain": "msg_stamp",
+  "compression": "none"
+ },
+ "tiers": {
+  "s0": {
+   "scene_names": [
+    "scene-0061"
+   ],
+   "names_sha256": "18441467be0367cfc24e1d1ef8951934e2b064b1c23417db025638d7fb135350",
+   "bag_rollup_sha256": null,
+   "_bag_rollup_note": "rgb24 编码加 pools=none:frame-threads=1（x265 单线程，与 gray12le 相同）：多线程 x265 同输入两次可能差 1 个 bag，单线程时同一环境连建两次逐 bag 一致。公开版不附冻结值，首次构建后由使用者冻结",
+   "profiles": {
+    "gray12le": {
+     "bag_rollup_sha256": null
+    }
+   }
+  },
+  "s10": {
+   "from_scene_tier": "s10",
+   "bag_rollup_sha256": null,
+   "_bag_rollup_note": "rgb24 编码加 pools=none:frame-threads=1（x265 单线程，与 gray12le 相同）：多线程 x265 同输入两次可能差 1 个 bag，单线程时同一环境连建两次逐 bag 一致。公开版不附冻结值，首次构建后由使用者冻结",
+   "profiles": {
+    "gray12le": {
+     "bag_rollup_sha256": null
+    }
+   }
+  },
+  "s100": {
+   "from_scene_tier": "s100",
+   "bag_rollup_sha256": null,
+   "_bag_rollup_note": "rgb24 编码加 pools=none:frame-threads=1（x265 单线程，与 gray12le 相同）：多线程 x265 同输入两次可能差 1 个 bag，单线程时同一环境连建两次逐 bag 一致。公开版不附冻结值，首次构建后由使用者冻结",
+   "profiles": {
+    "gray12le": {
+     "bag_rollup_sha256": null
+    }
+   }
+  },
+  "all": {
+   "from_scene_tier": "all",
+   "bag_rollup_sha256": null,
+   "profiles": {
+    "gray12le": {
+     "bag_rollup_sha256": null
+    }
+   }
+  },
+  "mini_gray12_full": {
+   "scene_names": [
+    "scene-0061",
+    "scene-0103",
+    "scene-0553",
+    "scene-0655",
+    "scene-0757",
+    "scene-0796",
+    "scene-0916",
+    "scene-1077",
+    "scene-1094",
+    "scene-1100"
+   ],
+   "names_sha256": "ee1bf608e29bfe23d474d1549bc5d1c81d0a07a18ea09c1725c472a788b6479d",
+   "bag_rollup_sha256": null,
+   "profiles": {
+    "gray12le": {
+     "bag_rollup_sha256": null
+    }
+   }
+  }
+ }
+}

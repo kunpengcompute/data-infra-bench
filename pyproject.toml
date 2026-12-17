@@ -1,0 +1,90 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "data-infra-bench"
+version = "0.1.0"
+description = "Real-world data-engineering benchmark for Daft, Ray, Lance, and Data-Juicer."
+readme = "README.md"
+requires-python = ">=3.10,<3.12"
+license = { text = "Apache-2.0" }
+dependencies = [
+  "daft==0.7.2",
+  "ray==2.48.0",
+  "pylance==8.0.1",
+  "lance-namespace==0.8.6",
+  "pyarrow==22.0.0",
+  "numpy==1.26.4",
+  "pandas==2.3.3",
+  "psutil==7.2.2",
+  "PyYAML==6.0.3",
+  "datasets==5.0.0",
+  "fasttext-wheel==0.9.2",
+  "kenlm==0.3.0",
+  "sentencepiece==0.2.1",
+  "soundfile==0.14.0",
+  "librosa==0.11.0",
+  "resampy==0.4.3",
+  "samplerate==0.1.0",
+  "soxr==1.1.0",
+  "pdfplumber==0.11.10",
+  "pdf2image==1.17.0",
+  "pytesseract==0.3.13",
+  "reportlab==5.0.0",
+  # The wheel declares numpy>=2, but validated xarch uses numpy 1.26.4.
+  "opencv-python==4.13.0.92",
+]
+
+[project.optional-dependencies]
+# Daft/Ray/Lance target path. PyAV 17 is intentionally not shared with DJ.
+# The Daft path can call the selected official DJ wrappers, so it needs the
+# library package, but not xdj's PyAV 11 or model stack.
+# py-data-juicer 1.5.2 does not declare selectolax, but clean_html_mapper imports
+# selectolax.parser, which selectolax 1.0 removed. Pin it wherever DJ is installed.
+xarch = ["av==17.1.0", "py-data-juicer==1.5.2", "selectolax==0.4.10", "rosbags==0.11.9"]
+daft-vector = [
+  "torch==2.12.0",
+  "transformers==4.49.0",
+  "sentence-transformers==4.1.0",
+  "safetensors==0.8.0",
+]
+# Data-Juicer native baseline. Keep its AV and model stack isolated from xarch.
+dj = [
+  "py-data-juicer==1.5.2",
+  "selectolax==0.4.10",
+  "av==11.0.0",
+  "torch==2.12.0",
+  "transformers==5.12.1",
+  "sentence-transformers==5.5.1",
+  "safetensors==0.8.0",
+]
+vision-optional = [
+  "torchvision==0.27.0",
+  "scenedetect==0.7",
+  "imagededup==0.3.3.post2",
+]
+# 0.14.0 matches current xarch, xdj, and deployment requirements. The conda builds install the
+# +cpu build from the pytorch CPU index (the PyPI build links CUDA torch); `==0.14.0` matches both.
+video-codec = ["torchcodec==0.14.0"]
+dev = [
+  "pytest==9.1.1",
+  "py-spy==0.4.2",
+]
+
+[tool.uv]
+# Match rebuild_xarch.sh: ignore opencv wheel metadata requiring numpy>=2.
+override-dependencies = ["numpy==1.26.4"]
+# xarch and xdj are separate environments, not combinable extras.
+conflicts = [
+  [{ extra = "xarch" }, { extra = "dj" }],
+  [{ extra = "daft-vector" }, { extra = "dj" }],
+]
+
+[tool.setuptools]
+packages = []
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-ra"

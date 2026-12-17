@@ -1,0 +1,274 @@
+{
+  "version": "1.0.0",
+  "invariants": {
+    "min_value": 1,
+    "enforce_actor_total_cap": true
+  },
+  "unknown_size_default": {
+    "value": 4,
+    "kind": "conservative_bootstrap",
+    "evidence": {
+      "basis": "无数据统计量时的保守起点,非画像标定;待补 estimated size 或按 scope 校准"
+    }
+  },
+  "recommendations": [
+    {
+      "rule_id": "barrier_n1_v1",
+      "kind": "barrier_n1",
+      "forces_value": 1,
+      "peak_cap": null,
+      "status": "active",
+      "scope": {
+        "engine": "daft_ray",
+        "arch": null,
+        "cpu_budget_range": null
+      },
+      "evidence": {
+        "pipelines": [
+          "pipeline_text_fineweb_full_min",
+          "text_corpus_minhash_dedup"
+        ],
+        "basis": "并行度画像:α≈0.99/1.05、N*=1,分区净负收益(全局 shuffle/barrier 结构边界)",
+        "run": "sweep_x86_64_20260721_200340 / sweep_aarch64_20260721_195933",
+        "sha": "03cc13b",
+        "note": "性能建议非不变式:sweep 可显式 override 超过以测反扩展曲线"
+      }
+    }
+  ],
+  "rules": [
+    {
+      "rule_id": "media_fanout_audio_v1",
+      "axis": "fanout_partitions",
+      "input_unit": "segments",
+      "units_per_partition": 200,
+      "cpu_cap": true,
+      "min_value": 1,
+      "peak_n_cap": 64,
+      "status": "active",
+      "scope": {
+        "engine": "daft_ray",
+        "arch": null,
+        "cpu_budget_range": null
+      },
+      "evidence": {
+        "pipelines": [
+          "audio_asr_prep_canonical",
+          "audio_asr_prep_scale"
+        ],
+        "basis": "复标(替代旧经验值 24):librispeech 1000 文件→6412 段,两机 F 曲线;units_per_partition=200 取 F=32 效率膝(6412/200≈33 分区),peak_n_cap=64 取重复测量真实最优",
+        "run": "media_fanout_0724/afcurve + audio_rep3_{aarch64,x86_64}",
+        "sha": "2879647",
+        "curve_median_s": {
+          "aarch64": {
+            "32": 58.28,
+            "64": 55.16
+          },
+          "x86_64": {
+            "32": 49.88,
+            "64": 48.49
+          }
+        },
+        "peak_n_cap_evidence": "F=32/64 各 warmup=1+measured=3:ARM F64 中位收益 5.4%(区间不重叠)、x86 2.8%(F64 三轮全程快于 F32,收益稳定未被噪声吃掉)→ 两机均不回退 32,peak=64",
+        "input_unit_note": "单位=切片段数(每段一个 ffmpeg 切片任务),非对象数;解析时 DataSize.unit 须为 segments",
+        "recalibrate_note": "6412 段来自 1000 文件 fixed_interval_ms=1000;segment 数随切片间隔变,正式 scale/换 spec 前须复标",
+        "cpu_scope_note": "cpu_budget_range=null:fanout 最优 F 与核数无关(F=64 在 ARM160/x86192 两机同得),标定机核数远超旧 [1,64] 会误落 scope 外;真正封顶靠 peak_n_cap=64 + cpu_cap。"
+      },
+      "workload_kind": "physical_segments"
+    },
+    {
+      "rule_id": "media_fanout_video_v1",
+      "axis": "fanout_partitions",
+      "input_unit": "objects",
+      "units_per_partition": null,
+      "cpu_cap": true,
+      "min_value": 1,
+      "peak_n_cap": null,
+      "status": "draft",
+      "scope": {
+        "engine": "daft_ray",
+        "arch": null,
+        "cpu_budget_range": null
+      },
+      "evidence": {
+        "pipelines": [
+          "video_clip_etl_canonical",
+          "video_vectorize_cpu"
+        ],
+        "status_reason": "draft:本仓无 keyframe(PyAV 抽帧)专属 scale 实测——此前 16/64 实测自 scene runner,已归 media_fanout_video_segments_v1;keyframe 待专属曲线才激活,禁止套 scene/audio 常数",
+        "workload_kind": "keyframe_frames"
+      },
+      "workload_kind": "keyframe_frames"
+    },
+    {
+      "rule_id": "media_fanout_video_segments_v1",
+      "axis": "fanout_partitions",
+      "input_unit": "objects",
+      "units_per_partition": 16,
+      "cpu_cap": true,
+      "min_value": 1,
+      "peak_n_cap": 64,
+      "status": "active",
+      "scope": {
+        "engine": "daft_ray",
+        "arch": null,
+        "cpu_budget_range": null
+      },
+      "evidence": {
+        "pipelines": [
+          "video_scene_split_etl"
+        ],
+        "basis": "scene/duration 物理切片 object→fanout scale 实测:msrvtt 1000 对象,两机独立同得最优 F=64(F=128 均回升)、repeat=3 → units_per_partition=round(1000/64)=16,peak_n_cap=64",
+        "run": "media_fanout_0724/fcurve_scale + fcurve_rep",
+        "sha": "2879647",
+        "repeat3_pivot_median_s": {
+          "aarch64": {
+            "32": 48.57,
+            "64": 35.0,
+            "128": 36.88
+          },
+          "x86_64": {
+            "32": 40.43,
+            "64": 25.93,
+            "128": 28.06
+          }
+        },
+        "provenance_note": "证据实来自 run_two_layer_video_segments(scene runner),故归 scene 规则;keyframe 帧派生未测,另 draft",
+        "workload_kind": "physical_segments"
+      },
+      "workload_kind": "physical_segments"
+    },
+    {
+      "rule_id": "into_partitions_cpu_bound_x86_v1",
+      "axis": "into_partitions",
+      "input_unit": "rows",
+      "units_per_partition": 1000,
+      "cpu_cap": true,
+      "min_value": 1,
+      "peak_n_cap": 24,
+      "status": "active",
+      "scope": {
+        "engine": "daft_ray",
+        "arch": "x86_64",
+        "cpu_budget_range": null
+      },
+      "evidence": {
+        "pipelines": [
+          "pipeline_text_vectorize_full_min"
+        ],
+        "basis": "calibrator 标定:vectorize 唯一真扩展;rows_per_partition=round(32000/best_N=32)=1000,peak_n_cap=USL N*=24",
+        "observed_best_n": 32,
+        "usl_peak_n": 24,
+        "resolved_n_at_32000_rows": 24,
+        "usl_r2": 0.998,
+        "run": "sweep_x86_64_20260721_200340",
+        "sha": "03cc13b",
+        "input_row_cap": "VOLC_INPUT_ROW_CAP=32000;正式 scale(unset cap)前须复标 rows_per_partition",
+        "cpu_scope_note": "cpu_budget_range 上界放开(原[1,32]误排默认 ray_cpus=64):N=min(ceil(rows/rpp),cpu,peak_n_cap),cpu>peak 时恒=peak → cpu-invariant,故高 cpu 覆盖成立且安全;best_N 于 ray_cpus=32 标定,cpu<peak 按 min(cpu,..) 缩放仍成立",
+        "workload_kind_note": "仅 vector_emit 结构(vectorize);pdf/ad/laion 含域专属重算子=generic_row,不套此常数"
+      },
+      "workload_kind": "vector_emit"
+    },
+    {
+      "rule_id": "into_partitions_cpu_bound_arm_v1",
+      "axis": "into_partitions",
+      "input_unit": "rows",
+      "units_per_partition": 2000,
+      "cpu_cap": true,
+      "min_value": 1,
+      "peak_n_cap": 22,
+      "status": "active",
+      "scope": {
+        "engine": "daft_ray",
+        "arch": "aarch64",
+        "cpu_budget_range": null
+      },
+      "evidence": {
+        "pipelines": [
+          "pipeline_text_vectorize_full_min"
+        ],
+        "basis": "calibrator 标定:rows_per_partition=round(32000/best_N=16)=2000,peak_n_cap=USL N*=22",
+        "observed_best_n": 16,
+        "usl_peak_n": 22,
+        "resolved_n_at_32000_rows": 16,
+        "usl_r2": 0.996,
+        "run": "sweep_aarch64_20260721_195933",
+        "sha": "03cc13b",
+        "input_row_cap": "VOLC_INPUT_ROW_CAP=32000;正式 scale(unset cap)前须复标 rows_per_partition",
+        "cpu_scope_note": "cpu_budget_range 上界放开(原[1,32]误排默认 ray_cpus=64):N=min(ceil(rows/rpp),cpu,peak_n_cap),cpu>peak 时恒=peak → cpu-invariant,故高 cpu 覆盖成立且安全;best_N 于 ray_cpus=32 标定,cpu<peak 按 min(cpu,..) 缩放仍成立",
+        "workload_kind_note": "仅 vector_emit 结构(vectorize);pdf/ad/laion 含域专属重算子=generic_row,不套此常数"
+      },
+      "workload_kind": "vector_emit"
+    },
+    {
+      "rule_id": "object_partitions_media_v1",
+      "axis": "into_partitions",
+      "input_unit": "objects",
+      "units_per_partition": 1,
+      "cpu_cap": true,
+      "min_value": 1,
+      "peak_n_cap": null,
+      "status": "active",
+      "scope": {
+        "engine": "daft_ray",
+        "arch": null,
+        "cpu_budget_range": null
+      },
+      "evidence": {
+        "pipelines": [
+          "audio_asr_prep_canonical",
+          "video_scene_split_etl",
+          "video_vectorize_cpu"
+        ],
+        "basis": "两层媒体**对象层** into_partitions 标定(消 object_stage 串行地板)。scale sweep(msrvtt/librispeech ~1000 对象,ray_num_cpus=64,两机 warmup1+measure2):audio/video-keyframe/scene 三模态、ARM+x86 两机**一致 best_N=64、N=96 温和回落(5-12%)**,golden 守恒(audio 996 / video 1000 跨 N 不变)。峰值恰=核预算 → 模型 N=min(对象数,cpu):units_per_partition=1(分区数上限=对象数)+ cpu_cap(峰=核数)+ peak_n_cap=null(不设绝对上限,cpu 本身即上限,故不硬编 64)。",
+        "run": "objstage_0727_scale/{audio,video,video_segments}_{aarch64,x86_64}",
+        "sha": "08a36ed",
+        "curve_median_s_x86_64": {
+          "audio": {"1": 252.95, "8": 31.31, "16": 16.22, "32": 8.95, "64": 7.13, "96": 8.24},
+          "video_keyframe": {"1": 206.04, "8": 29.0, "16": 15.47, "32": 8.19, "64": 6.65, "96": 7.36},
+          "video_scene": {"1": 72.96, "8": 10.0, "16": 4.95, "32": 2.86, "64": 2.59, "96": 2.91}
+        },
+        "curve_median_s_aarch64": {
+          "audio": {"1": 245.58, "8": 36.62, "16": 20.22, "32": 12.3, "64": 10.08, "96": 11.24},
+          "video_keyframe": {"1": 221.1, "8": 33.67, "16": 18.41, "32": 11.29, "64": 9.31, "96": 10.16},
+          "video_scene": {"1": 84.05, "8": 9.77, "16": 6.48, "32": 4.0, "64": 3.36, "96": 3.64}
+        },
+        "peak_model_note": "峰=cpu(分区>核即 over-subscription 回落);N=min(对象数,cpu) 按构造不超核数,无过度分区风险。**32/64 两核预算点已验证峰=cpu,更高核数(>64)留 Scale 阶段复标**,不在本轮外推结论内。",
+        "two_budget_confirmed": "补 ray_num_cpus=32 第二核预算点(非阻塞加固):两机×三模态**峰随核预算同步左移到 N=32**、plateau_starts_at_n=32 六条全中、N=48(1.5×cpu 不整除→末波 straggler)一致下陷、N=64(2×cpu)≈N=32(2 满波)、golden 守恒。'峰=cpu' 不再是单点外推——双预算点(32/64)钉死斜率 → N=min(对象数,cpu) 确认;N=cpu 恒落平台、且避开 1.5×cpu 的凹点。",
+        "cpu32_run": "objsweep_0727_cpu32/{audio,video,video_segments}_{aarch64,x86_64}(经 08a36ed→1890e1d 磁盘修复;audio/kf 于 8bde2fa,segments 于 1890e1d)",
+        "curve_median_s_cpu32_x86_64": {
+          "audio": {"1": 225.09, "16": 15.33, "32": 8.85, "48": 11.36, "64": 8.83},
+          "video_keyframe": {"1": 214.36, "16": 13.71, "32": 8.06, "48": 10.34, "64": 8.09},
+          "video_scene": {"1": 66.51, "16": 5.07, "32": 2.71, "48": 3.55, "64": 2.58}
+        },
+        "curve_median_s_cpu32_aarch64": {
+          "audio": {"1": 272.56, "16": 17.41, "32": 10.53, "48": 13.24, "64": 11.10},
+          "video_keyframe": {"1": 251.92, "16": 16.11, "32": 10.15, "48": 12.48, "64": 10.46},
+          "video_scene": {"1": 89.24, "16": 5.47, "32": 3.57, "48": 4.20, "64": 3.69}
+        },
+        "cpu_scope_note": "cpu_budget_range=null:N=min(对象数,cpu),cpu 即上限,标定机高核数下不误落 scope 外。(提请 设计 复核,同 media_fanout 系列)",
+        "recalibrate_note": "N 随对象数**自动适配**(N=min(对象数,cpu),无待标常数);但**存储介质、编码/转码方式或数据分布变化时需重新验证**(那些会改 object_stage 的单件成本与并行收益曲线,不在本轮标定覆盖内)。"
+      },
+      "workload_kind": "media_object"
+    },
+    {
+      "rule_id": "udf_concurrency_gil_v1",
+      "axis": "udf_concurrency",
+      "input_unit": "rows",
+      "units_per_partition": null,
+      "cpu_cap": true,
+      "min_value": 1,
+      "peak_n_cap": null,
+      "status": "draft",
+      "scope": {
+        "engine": "daft_ray",
+        "arch": null,
+        "cpu_budget_range": null
+      },
+      "evidence": {
+        "basis": "逃 GIL 主轴,但 actor 总数=pools×conc 受 cpu 硬限(不变式);默认 N 需按 pools 与 cpu 推导,待标定",
+        "status_reason": "draft:待 calibrator 用文本 conc 曲线标定"
+      },
+      "workload_kind": "generic_row"
+    }
+  ]
+}

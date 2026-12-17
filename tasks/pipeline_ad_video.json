@@ -1,0 +1,414 @@
+{
+  "task_id": "pipeline_ad_video@v1",
+  "display_name": "AD 视频处理",
+  "active_launch": {
+    "schema_version": 1,
+    "task_id": "pipeline_ad_video@v2",
+    "entry": "scripts/pipelines/run_ad_video.py --task tasks/pipeline_ad_video.json",
+    "workflow": "raw_nuscenes_rt10",
+    "tier": "s0",
+    "sample_count": 12,
+    "sample_seed": 20261112,
+    "worker_tensor_size": "1280x704",
+    "build_workers": 6,
+    "rounds": 1,
+    "resources": {
+      "executor": "ray",
+      "ray_profile": "smoke",
+      "ray_num_cpus": 16,
+      "ingest_partitions": 4,
+      "partitions": 4,
+      "udf_concurrency": 4
+    },
+    "_pipeline_doc": "v2 工作流实际执行的算子链（scripts/pipelines/run_ad_video_sampling_candidate.py 按此核对各子脚本上报的 operator_execution）。route：build/ingest/requests 各路线共用；e=引擎（B），e_fb=打补丁 FFmpeg 的引擎（FB，给出 FB 引擎时才跑），b2_diag=PyAV B2 诊断，b1c=维护者 B1。optional 步骤只在对应路线启用时执行。下方顶层 pipeline 是 v1 旧流程（B2 + 引擎，r1/r2g）的声明，只供旧调用。",
+    "pipeline": [
+      {
+        "stage": "build",
+        "dj_ops": "nusc_h265_rosbag_build",
+        "category": "source",
+        "route": "build",
+        "notes": "原图与元数据 → libx265 H.265 → rosbag，单独计时"
+      },
+      {
+        "stage": "A",
+        "dj_ops": "rosbag_manifest_read",
+        "category": "source",
+        "route": "ingest"
+      },
+      {
+        "stage": "B",
+        "dj_ops": "rosbag_topic_extract",
+        "category": "mapper",
+        "route": "ingest"
+      },
+      {
+        "stage": "C",
+        "dj_ops": "h265_nal_parse",
+        "category": "mapper",
+        "route": "ingest"
+      },
+      {
+        "stage": "C",
+        "dj_ops": "h265_frame_offset_compute",
+        "category": "mapper",
+        "route": "ingest"
+      },
+      {
+        "stage": "C",
+        "dj_ops": "h265_stream_assemble",
+        "category": "aggregate",
+        "route": "ingest"
+      },
+      {
+        "stage": "D",
+        "dj_ops": "video_frame_quality_join",
+        "category": "join",
+        "route": "ingest"
+      },
+      {
+        "stage": "E",
+        "dj_ops": "write_lance",
+        "category": "sink",
+        "route": "ingest"
+      },
+      {
+        "stage": "F",
+        "dj_ops": "ad_video_rt10_sampling",
+        "category": "mapper",
+        "route": "requests",
+        "notes": "随机 clip × 10 Hz，计时外冻结，各路线共用"
+      },
+      {
+        "stage": "media",
+        "dj_ops": "ad_video_media_reference_import",
+        "category": "source",
+        "route": "e",
+        "notes": "引擎 media-reference 表，计时外"
+      },
+      {
+        "stage": "F",
+        "dj_ops": "ad_video_frame_lookup_join",
+        "category": "join",
+        "route": "e"
+      },
+      {
+        "stage": "H",
+        "dj_ops": "ad_video_media_engine_decode",
+        "category": "udf",
+        "route": "e"
+      },
+      {
+        "stage": "I",
+        "dj_ops": "ad_video_worker_tensor_assemble",
+        "category": "udf",
+        "route": "e"
+      },
+      {
+        "stage": "I",
+        "dj_ops": "write_lance",
+        "category": "sink",
+        "route": "e",
+        "notes": "停表后写结果表"
+      },
+      {
+        "stage": "F",
+        "dj_ops": "ad_video_frame_lookup_join",
+        "category": "join",
+        "route": "e_fb",
+        "optional": true
+      },
+      {
+        "stage": "H",
+        "dj_ops": "ad_video_media_engine_decode",
+        "category": "udf",
+        "route": "e_fb",
+        "optional": true
+      },
+      {
+        "stage": "I",
+        "dj_ops": "ad_video_worker_tensor_assemble",
+        "category": "udf",
+        "route": "e_fb",
+        "optional": true
+      },
+      {
+        "stage": "I",
+        "dj_ops": "write_lance",
+        "category": "sink",
+        "route": "e_fb",
+        "notes": "停表后写结果表",
+        "optional": true
+      },
+      {
+        "stage": "F",
+        "dj_ops": "ad_video_frame_lookup_join",
+        "category": "join",
+        "route": "b2_diag",
+        "optional": true
+      },
+      {
+        "stage": "G",
+        "dj_ops": "ad_video_gop_deduplicate",
+        "category": "aggregate",
+        "route": "b2_diag",
+        "optional": true
+      },
+      {
+        "stage": "G",
+        "dj_ops": "ad_video_adjacent_gop_coalesce",
+        "category": "window",
+        "route": "b2_diag",
+        "optional": true
+      },
+      {
+        "stage": "H",
+        "dj_ops": "ad_video_pyav_b2_decode",
+        "category": "udf",
+        "route": "b2_diag",
+        "optional": true
+      },
+      {
+        "stage": "I",
+        "dj_ops": "ad_video_worker_tensor_assemble",
+        "category": "udf",
+        "route": "b2_diag",
+        "optional": true
+      },
+      {
+        "stage": "I",
+        "dj_ops": "write_lance",
+        "category": "sink",
+        "route": "b2_diag",
+        "notes": "停表后写结果表",
+        "optional": true
+      },
+      {
+        "stage": "media",
+        "dj_ops": "ad_video_b1_container_build",
+        "category": "source",
+        "route": "b1c",
+        "notes": "stream.bin 封装 CFR MP4，计时外"
+      },
+      {
+        "stage": "F",
+        "dj_ops": "ad_video_frame_lookup_join",
+        "category": "join",
+        "route": "b1c"
+      },
+      {
+        "stage": "H",
+        "dj_ops": "ad_video_b1_container_decode",
+        "category": "udf",
+        "route": "b1c"
+      },
+      {
+        "stage": "I",
+        "dj_ops": "ad_video_worker_tensor_assemble",
+        "category": "udf",
+        "route": "b1c"
+      },
+      {
+        "stage": "I",
+        "dj_ops": "write_lance",
+        "category": "sink",
+        "route": "b1c",
+        "notes": "停表后写结果表"
+      }
+    ],
+    "note": "当前启用的单一业务入口：原图/元数据构建、rosbag入湖、随机请求、B1容器适配与引擎、公共缩放及worker张量。下方v1字段只保留旧调用兼容；v2功能启用不等于正式合同或性能验收通过。"
+  },
+  "video_profiles": {
+    "_doc": "一个任务、一个开关：scripts/pipelines/run_ad_video.py --video-profile {rgb24,gray12le}（默认 rgb24）。两条线同一请求规则、Lance 读取、Ray 执行与计时边界，只换视频处理设置；各用自己的 task_id / pipeline_id 记录结果，成绩不混比。launch_defaults 只能改 tier/样本数/种子/张量尺寸/构建并发/轮数，命令行参数仍优先。",
+    "rgb24": {
+      "task_id": "pipeline_ad_video@v2",
+      "pipeline_id": "pipeline_ad_video",
+      "role": "已验收主线：YUV 解码 → RGB24 张量（默认，行为不变）"
+    },
+    "gray12le": {
+      "task_id": "pipeline_ad_video_gray12le@v1",
+      "pipeline_id": "pipeline_ad_video_gray12le",
+      "display_name": "AD 视频处理（GRAY12LE 测试线）",
+      "launch_defaults": {
+        "rounds": 3
+      },
+      "note": "GRAY12LE 独立测试线：与 pipeline_ad_video（RGB24）同一请求规则、Lance 读取、Ray 执行与计时边界，只换视频处理设置。三路对比：基线 B1（维护者 Lance + PyAV seek，GRAY12LE 版待维护者提供）、B（引擎 + 原版 FFmpeg 8.1.2）、FB（同一引擎源码 + 打七补丁的 FFmpeg 8.1.2）。成绩不与 RGB24 线混比。",
+      "status": {
+        "state": "experimental",
+        "formal_matrix": false,
+        "note": "实验测试线，不进默认正式矩阵；不替换 pipeline_ad_video。",
+        "unfinished": [
+          "GRAY12LE 版维护者 B1（official.py）待维护者提供；登记 SHA256 前 B1 路线记为 pending_user_code，不以其它实现顶替",
+          "七补丁命中范围须靠实际调用 / 热点记录确认，不按输入格式预设"
+        ]
+      },
+      "description": "nuScenes 原始图片与元数据 → 亮度转 12-bit 单色（full range）并编 Main 12 4:0:0 H.265（GOP 规则同 RGB24 线）→ rosbag → 入湖（帧 offset、时间戳关联）→ 固定种子随机 clip × 当前帧及前 0.1 / 0.2 s 历史 × 六路相机（18 目标）→ B1：Lance Blob + PyAV seek / B、FB：Lance 媒体引擎定位、读取、解码 → 目标帧 GRAY12LE 输出 → 公共缩放（libswscale BILINEAR，GRAY12LE→GRAY12LE）与灰度张量组装 → Ray 返回 CPU 张量 [history=3, camera=6, 704, 1280]，小端 uint16，取值 0–4095。nuScenes 原图并未因此获得真实 12-bit 精度；这是从现有图片生成的 12-bit 编码测试输入。",
+      "input_notes": "构建段 build_nusc_h265_rosbag.py --video-profile gray12le 生成；冻结 rollup 记在 configs/ad_video_tiers.json 各分档 profiles.gray12le，与 RGB24 bag 分开。",
+      "stage_notes": {
+        "H:ad_video_media_engine_decode": "B / FB：daft.cls 调 read_frames_batch，LANCE_FFMPEG_OUTPUT_PIXEL_FORMAT=gray12le，外部媒体引擎（GRAY12LE 输出版本）",
+        "H:ad_video_b1_seek_decode": "基线 B1：维护者 read_frames_batch_b1（GRAY12LE 版待提供）",
+        "I:ad_video_tensor_assemble": "worker 内公共缩放与灰度张量组装，Arrow 整块返回 driver"
+      }
+    }
+  },
+  "status": {
+    "state": "experimental",
+    "formal_matrix": false,
+    "note": "实验入口，不是 AD 视频新主线的完成交付，不进默认正式矩阵。已实现：构建段（--build-nusc-root，原始 nuScenes 图片与元数据 → H.265 → rosbag，单独计时）、rosbag 入湖、帧 offset 与时间关联、多相机请求（含 t10：当前帧与前 0.1 / 0.2 秒、六相机 18 目标、固定种子随机 clip）、GOP 去重与相邻读取合并、引擎 E 接入、B2 诊断路线、公共缩放与 worker 内张量组装（--worker-tensor-size 1280x704，默认关闭）。",
+    "unfinished": [
+      "新 B1 路线：Lance Blob + PyAV seek、读取、解码（与 master 上历史同名的逐目标 GOP 区间读取不同）。阻塞：维护者冻结版 read_frames_batch_b1 要求可由 PyAV 解复用的带时间戳容器，裸 Annex-B 码流不满足，见 docs/ops/EXTENDED_PIPELINES.md §6 与阶段回执",
+      "新链的父级 golden 合同（形状 t10、路线 B1 / E、张量尺寸）尚未定义，当前合同仍按 r1 / r2g 与 B2 / E"
+    ],
+    "route_roles": {
+      "e": "Lance 动态库引擎，新主线保留",
+      "b2": "诊断实现，不作为新主线 B1 / 引擎的默认对照"
+    }
+  },
+  "description": "AD 视频处理一条 pipeline（技术文档 docs/ops/EXTENDED_PIPELINES.md，设计 docs/ops/EXTENDED_PIPELINES.md）：rosbag → 解出 H.265 码流及帧 offset → 写 Lance → 拼 sample_token 帧及历史帧的多相机请求 → 读完整 GOP、合并相邻读取 → 解码指定帧（PyAV 对照 B2 / Lance 动态库引擎 E）→ 组装 CPU RGB 张量。真实入口 scripts/pipelines/run_ad_video.py；入湖和取帧仍可单独复跑，两段耗时分开报告，不相加。NPU 消费不在范围内。",
+  "input": {
+    "kind": "rosbag",
+    "path": "fixtures/ad_video",
+    "notes": "nuscenes 档 = build_nusc_h265_rosbag.py 用 nuScenes 真实相机帧编码的 H.265 rosbag（6 路相机，一批 18 帧）；recorded-camera 真实录制（11 路相机，一批 33 帧）不在本档。"
+  },
+  "pipeline": [
+    {
+      "stage": "A",
+      "dj_ops": "rosbag_manifest_read",
+      "category": "source",
+      "impl": "daft_native"
+    },
+    {
+      "stage": "B",
+      "dj_ops": "rosbag_topic_extract",
+      "category": "mapper",
+      "impl": "udf"
+    },
+    {
+      "stage": "C",
+      "dj_ops": "h265_nal_parse",
+      "category": "mapper",
+      "impl": "udf"
+    },
+    {
+      "stage": "C",
+      "dj_ops": "h265_frame_offset_compute",
+      "category": "mapper",
+      "impl": "daft_native"
+    },
+    {
+      "stage": "C",
+      "dj_ops": "h265_stream_assemble",
+      "category": "aggregate",
+      "impl": "udf"
+    },
+    {
+      "stage": "D",
+      "dj_ops": "video_frame_quality_join",
+      "category": "join",
+      "impl": "daft_native"
+    },
+    {
+      "stage": "E",
+      "dj_ops": "write_lance",
+      "category": "sink",
+      "impl": "las"
+    },
+    {
+      "stage": "F",
+      "dj_ops": "ad_video_request_builder",
+      "category": "mapper",
+      "impl": "daft_native",
+      "notes": "计时外生成并冻结"
+    },
+    {
+      "stage": "F",
+      "dj_ops": "ad_video_frame_lookup_join",
+      "category": "join",
+      "impl": "daft_native"
+    },
+    {
+      "stage": "G",
+      "dj_ops": "ad_video_gop_deduplicate",
+      "category": "aggregate",
+      "impl": "daft_native"
+    },
+    {
+      "stage": "G",
+      "dj_ops": "ad_video_adjacent_gop_coalesce",
+      "category": "window",
+      "impl": "daft_native"
+    },
+    {
+      "stage": "H",
+      "dj_ops": "ad_video_pyav_b2_decode",
+      "category": "udf",
+      "impl": "udf",
+      "notes": "PyAV 对照：daft.cls + daft.method.batch，每个 (batch_id, stream_id) 一行，开源 Lance 环境"
+    },
+    {
+      "stage": "H",
+      "dj_ops": "ad_video_media_engine_decode",
+      "category": "udf",
+      "impl": "udf",
+      "notes": "Lance 动态库引擎：daft.cls 调 read_frames_batch，每个 batch 一行，fork 环境（b76ee5ba）"
+    },
+    {
+      "stage": "I",
+      "dj_ops": "ad_video_tensor_assemble",
+      "category": "mapper",
+      "impl": "driver_python",
+      "notes": "Daft 查询物化后在 driver 进程用 Python/NumPy 取出 UDF 结果并拷进张量，停表点；不是 Daft 原生也不是 UDF，耗时单列为 path_metrics.i_assemble_s_total"
+    },
+    {
+      "stage": "I",
+      "dj_ops": "write_lance",
+      "category": "sink",
+      "impl": "las",
+      "notes": "停表后写结果表"
+    }
+  ],
+  "orchestration": {
+    "steps": [
+      {
+        "task": "pipeline_ad_video_rosbag_ingest",
+        "role": "A–E，每个录制包一次，冻结后可用 --reuse-ingest 复用"
+      },
+      {
+        "task": "pipeline_ad_video_gop_dataloader",
+        "role": "F–I，每种请求形状一次"
+      }
+    ]
+  },
+  "params": {
+    "shapes": [
+      "r1",
+      "r2g"
+    ],
+    "history_tokens": 2,
+    "paths": [
+      "b2",
+      "e"
+    ],
+    "gop_size": 5
+  },
+  "shape_notes": {
+    "r1": "nuScenes 原生 sample.prev 历史：相邻目标约隔 6 帧，每路约 3 个 GOP，几乎没有 GOP 复用",
+    "r2g": "合成形状：关键帧及同流前 2、4 帧，每路 1～2 个 GOP，接近 AD 的 3 个 token 落在连续 2 个 GOP 内"
+  },
+  "timing": {
+    "ingest": "入湖自身分阶段墙钟",
+    "dataloader": "同 pipeline_ad_video_gop_dataloader",
+    "rule": "入湖与取帧不相加；路线对比只在同一形状、同机、同线程档内"
+  },
+  "engine_overrides": {
+    "timing_tier": "p0",
+    "use_ray": false
+  },
+  "expected": {
+    "notes": "golden: check_golden_acceptance --core-set deep_extension --pipeline-id pipeline_ad_video --result-json；重跑入湖和各形状取帧的 golden（含 oracle 逐目标解码），并核取帧读的就是这次入湖的冻结产物。"
+  },
+  "route_notes": {
+    "b2": "对照：开源 Lance BlobFile + PyAV，唯一 GOP 只解一次",
+    "e": "被测：Lance 动态库媒体引擎 read_frames_batch（Rust + FFmpeg）",
+    "b1": "不进默认合同；需要看不做 IO 合并的代价时用 --paths b1,b2,e"
+  }
+}
